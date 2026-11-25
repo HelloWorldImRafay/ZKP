@@ -1,4 +1,5 @@
 
+import { buildPoseidon } from 'circomlibjs';
 import express from 'express';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
@@ -9,8 +10,10 @@ import { verifyShot, verifySetup } from './verify.js';
 const PORT = process.env.PORT || 8080;
 const NONCE_TTL_MS = 60_000;
 
-// BN254 scalar field modulus used by Circom
 const FIELD_MODULUS = 21888242871839275222246405745257275088548364400416034343698204186575808495617n;
+
+const poseidon = await buildPoseidon();
+const F = poseidon.F;
 
 const nonces = new Map();
 const banned = new Set();
@@ -43,6 +46,34 @@ function consumeNonce(nonce) {
 const send = (ws, msg) =>
   ws.readyState === 1 && ws.send(JSON.stringify(msg));
 
+// REBUILD MERKLE ROOT FROM REVEALED BOARD
+function calculateMerkleRoot(ships, salts) {
+  let level = [];
+
+  for (let i = 0; i < 16; i++) {
+    const leaf = poseidon([
+      BigInt(ships[i]),
+      BigInt(salts[i])
+    ]);
+
+    level.push(leaf);
+  }
+
+  while (level.length > 1) {
+    const nextLevel = [];
+
+    for (let i = 0; i < level.length; i += 2) {
+      nextLevel.push(
+        poseidon([level[i], level[i + 1]])
+      );
+    }
+
+    level = nextLevel;
+  }
+
+  return F.toString(level[0]);
+}
+
 wss.on('connection', (ws) => {
   ws.pk = null;
   ws.roomId = null;
@@ -53,7 +84,10 @@ wss.on('connection', (ws) => {
     try {
       m = JSON.parse(raw);
     } catch {
-      return send(ws, { type: 'error', reason: 'bad json' });
+      return send(ws, {
+        type: 'error',
+        reason: 'bad json'
+      });
     }
 
     // LOGIN
@@ -88,7 +122,10 @@ wss.on('connection', (ws) => {
         ws.pk = m.pk;
       }
 
-      return send(ws, { type: 'login', ok });
+      return send(ws, {
+        type: 'login',
+        ok
+      });
     }
 
     // ALL OTHER MESSAGES REQUIRE LOGIN
@@ -127,6 +164,11 @@ wss.on('connection', (ws) => {
           turn: 0,
           currentPlayer: 0,
           shots: [new Set(), new Set()],
+          hits: [0, 0],
+          revealed: [false, false],
+          revealedBoards: [null, null],
+          gameOver: false,
+          winner: null,
           pendingShot: null,
           gameId: randomBytes(16).toString('hex'),
           status: 'waiting',
@@ -153,7 +195,6 @@ wss.on('connection', (ws) => {
       room.players.push(ws);
       ws.roomId = roomId;
 
-      // First player waits for the opponent
       if (room.players.length === 1) {
         return send(ws, {
           type: 'room_waiting',
@@ -161,7 +202,6 @@ wss.on('connection', (ws) => {
         });
       }
 
-      // Second player joins: activate room
       room.status = 'active';
 
       const playerA = room.players[0];
@@ -210,7 +250,6 @@ wss.on('connection', (ws) => {
         });
       }
 
-      // Validate root and proof structure
       if (
         typeof m.root !== 'string' ||
         m.root.length > 80 ||
@@ -226,7 +265,6 @@ wss.on('connection', (ws) => {
         });
       }
 
-      // Prevent duplicate root submissions
       if (room.roots[playerIndex] !== undefined) {
         return send(ws, {
           type: 'error',
@@ -234,7 +272,6 @@ wss.on('connection', (ws) => {
         });
       }
 
-      // Verify setup proof against the public root
       let valid = false;
 
       try {
@@ -243,7 +280,6 @@ wss.on('connection', (ws) => {
         console.error('Setup verification error:', error.message);
       }
 
-      // Recheck room after asynchronous verification
       if (
         room.status !== 'active' ||
         !room.players.includes(ws)
@@ -259,7 +295,6 @@ wss.on('connection', (ws) => {
         });
       }
 
-      // Store verified commitment
       room.roots[playerIndex] = m.root;
 
       send(ws, {
@@ -268,7 +303,6 @@ wss.on('connection', (ws) => {
         root: m.root
       });
 
-      // Notify opponent
       const opponent = room.players[1 - playerIndex];
 
       send(opponent, {
@@ -276,7 +310,6 @@ wss.on('connection', (ws) => {
         root: m.root
       });
 
-      // Start game after both roots are verified
       if (
         room.roots[0] !== undefined &&
         room.roots[1] !== undefined
@@ -295,7 +328,7 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    // SHOOT: attacker targets a cell on the opponent's board
+    // SHOOT
     if (m.type === 'shoot') {
       const room = rooms.get(ws.roomId);
 
@@ -303,11 +336,12 @@ wss.on('connection', (ws) => {
         !room ||
         room.status !== 'active' ||
         !room.ready ||
+        room.gameOver ||
         room.players.length !== 2
       ) {
         return send(ws, {
           type: 'error',
-          reason: 'game is not ready'
+          reason: 'game is not ready or has ended'
         });
       }
 
@@ -320,7 +354,6 @@ wss.on('connection', (ws) => {
         });
       }
 
-      // Only the current player can shoot
       if (playerIndex !== room.currentPlayer) {
         return send(ws, {
           type: 'error',
@@ -328,7 +361,6 @@ wss.on('connection', (ws) => {
         });
       }
 
-      // Validate target cell: 4x4 board has cells 0-15
       if (
         !Number.isInteger(m.cell) ||
         m.cell < 0 ||
@@ -340,7 +372,6 @@ wss.on('connection', (ws) => {
         });
       }
 
-      // Prevent another shot while one is pending
       if (room.pendingShot !== null) {
         return send(ws, {
           type: 'error',
@@ -348,7 +379,6 @@ wss.on('connection', (ws) => {
         });
       }
 
-      // Prevent repeated shots by this player
       if (room.shots[playerIndex].has(m.cell)) {
         return send(ws, {
           type: 'error',
@@ -358,7 +388,6 @@ wss.on('connection', (ws) => {
 
       const defenderIndex = 1 - playerIndex;
 
-      // Both players must have verified board commitments
       if (
         room.roots[playerIndex] === undefined ||
         room.roots[defenderIndex] === undefined
@@ -371,7 +400,6 @@ wss.on('connection', (ws) => {
 
       const nextTurn = room.turn + 1;
 
-      // Store shot while waiting for defender's proof
       room.pendingShot = {
         attackerIndex: playerIndex,
         defenderIndex,
@@ -381,7 +409,6 @@ wss.on('connection', (ws) => {
         verifying: false
       };
 
-      // Forward shot to the defender
       send(room.players[defenderIndex], {
         type: 'incoming_shot',
         cell: m.cell,
@@ -389,7 +416,6 @@ wss.on('connection', (ws) => {
         gameId: room.gameId
       });
 
-      // Confirm to the attacker
       return send(ws, {
         type: 'shot_sent',
         cell: m.cell,
@@ -397,7 +423,7 @@ wss.on('connection', (ws) => {
       });
     }
 
-    // ANSWER: defender submits a Groth16 proof
+    // ANSWER: DEFENDER SUBMITS GROTH16 PROOF
     if (m.type === 'answer') {
       const room = rooms.get(ws.roomId);
 
@@ -405,11 +431,12 @@ wss.on('connection', (ws) => {
         !room ||
         room.status !== 'active' ||
         !room.ready ||
+        room.gameOver ||
         room.players.length !== 2
       ) {
         return send(ws, {
           type: 'error',
-          reason: 'game is not ready'
+          reason: 'game is not ready or has ended'
         });
       }
 
@@ -431,7 +458,6 @@ wss.on('connection', (ws) => {
         });
       }
 
-      // Only the targeted defender may answer
       if (defenderIndex !== pending.defenderIndex) {
         return send(ws, {
           type: 'error',
@@ -439,7 +465,6 @@ wss.on('connection', (ws) => {
         });
       }
 
-      // Prevent concurrent answer verification
       if (pending.verifying) {
         return send(ws, {
           type: 'error',
@@ -447,7 +472,6 @@ wss.on('connection', (ws) => {
         });
       }
 
-      // The answer must be a string: "0" or "1"
       if (m.answer !== '0' && m.answer !== '1') {
         return send(ws, {
           type: 'error',
@@ -455,7 +479,6 @@ wss.on('connection', (ws) => {
         });
       }
 
-      // Validate proof structure
       if (
         typeof m.proof !== 'object' ||
         m.proof === null ||
@@ -476,12 +499,9 @@ wss.on('connection', (ws) => {
         });
       }
 
-      // Convert hexadecimal game ID to a decimal field value
       const gameIdForCircuit =
         BigInt('0x' + pending.gameId).toString();
 
-      // Build public signals from trusted server-side state
-      // Order: root, cell, turn, gameId, answer
       const publicSignals = [
         defenderRoot,
         String(pending.cell),
@@ -490,7 +510,6 @@ wss.on('connection', (ws) => {
         m.answer
       ];
 
-      // Lock pending shot during asynchronous verification
       pending.verifying = true;
 
       let valid = false;
@@ -501,7 +520,6 @@ wss.on('connection', (ws) => {
         console.error('Shot verification error:', error.message);
       }
 
-      // Recheck the game and pending shot after verification
       if (
         room.status !== 'active' ||
         !room.players.includes(ws) ||
@@ -520,17 +538,18 @@ wss.on('connection', (ws) => {
         });
       }
 
-      // Record the verified shot
+      // Record verified shot
       room.shots[pending.attackerIndex].add(pending.cell);
 
-      // Advance the turn
+      // Count verified hits against defender
+      if (m.answer === '1') {
+        room.hits[pending.defenderIndex] += 1;
+      }
+
       room.turn = pending.turn;
       room.currentPlayer = pending.defenderIndex;
-
-      // Clear pending shot
       room.pendingShot = null;
 
-      // Notify attacker of the verified hit/miss
       send(room.players[pending.attackerIndex], {
         type: 'shot_result',
         cell: pending.cell,
@@ -538,16 +557,32 @@ wss.on('connection', (ws) => {
         turn: pending.turn
       });
 
-      // Confirm successful verification to defender
       send(ws, {
         type: 'answer_accepted',
         ok: true,
         turn: pending.turn
       });
 
-      // Notify both players of the next turn
-      for (let i = 0; i < room.players.length; i++) {
-        send(room.players[i], {
+      // Five verified hits means all five ship cells have been hit
+      if (room.hits[pending.defenderIndex] >= 5) {
+        room.gameOver = true;
+        room.winner = pending.attackerIndex;
+
+        for (const player of room.players) {
+          send(player, {
+            type: 'game_over',
+            winner: room.winner,
+            loser: pending.defenderIndex,
+            reason: 'all ships sunk',
+            turn: room.turn
+          });
+        }
+
+        return;
+      }
+
+      for (const player of room.players) {
+        send(player, {
           type: 'turn_update',
           currentPlayer: room.currentPlayer,
           turn: room.turn + 1
@@ -557,8 +592,151 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    // REVEAL WILL BE IMPLEMENTED NEXT
+    // REVEAL: OPEN BOARD AFTER GAME ENDS
+    if (m.type === 'reveal') {
+      const room = rooms.get(ws.roomId);
 
+      if (
+        !room ||
+        room.status !== 'active' ||
+        !room.ready ||
+        room.players.length !== 2
+      ) {
+        return send(ws, {
+          type: 'error',
+          reason: 'not in a ready two-player game'
+        });
+      }
+
+      if (!room.gameOver) {
+        return send(ws, {
+          type: 'error',
+          reason: 'reveal is only allowed after the game ends'
+        });
+      }
+
+      const playerIndex = room.players.indexOf(ws);
+
+      if (playerIndex === -1) {
+        return send(ws, {
+          type: 'error',
+          reason: 'player not found'
+        });
+      }
+
+      if (room.revealed[playerIndex]) {
+        return send(ws, {
+          type: 'error',
+          reason: 'board already revealed'
+        });
+      }
+
+      if (
+        !Array.isArray(m.ships) ||
+        m.ships.length !== 16 ||
+        !Array.isArray(m.salts) ||
+        m.salts.length !== 16
+      ) {
+        return send(ws, {
+          type: 'reveal_accepted',
+          ok: false,
+          reason: 'board must contain exactly 16 ships and 16 salts'
+        });
+      }
+
+      const ships = m.ships.map(value => String(value));
+
+      if (!ships.every(value => value === '0' || value === '1')) {
+        return send(ws, {
+          type: 'reveal_accepted',
+          ok: false,
+          reason: 'ship values must be 0 or 1'
+        });
+      }
+
+      const salts = m.salts.map(value => String(value));
+
+      const validSalts = salts.every(value =>
+        value.length > 0 &&
+        value.length <= 80 &&
+        /^(0|[1-9]\d*)$/.test(value) &&
+        BigInt(value) < FIELD_MODULUS
+      );
+
+      if (!validSalts) {
+        return send(ws, {
+          type: 'reveal_accepted',
+          ok: false,
+          reason: 'salts must be valid field elements'
+        });
+      }
+
+      const shipCount = ships.filter(value => value === '1').length;
+
+      if (shipCount !== 5) {
+        return send(ws, {
+          type: 'reveal_accepted',
+          ok: false,
+          reason: 'board must contain exactly five ship cells'
+        });
+      }
+
+      let calculatedRoot;
+
+      try {
+        calculatedRoot = calculateMerkleRoot(ships, salts);
+      } catch (error) {
+        console.error('Board reveal hashing error:', error.message);
+
+        return send(ws, {
+          type: 'reveal_accepted',
+          ok: false,
+          reason: 'could not calculate board commitment'
+        });
+      }
+
+      if (calculatedRoot !== room.roots[playerIndex]) {
+        return send(ws, {
+          type: 'reveal_accepted',
+          ok: false,
+          reason: 'revealed board does not match committed root'
+        });
+      }
+
+      room.revealed[playerIndex] = true;
+
+      room.revealedBoards[playerIndex] = {
+        ships,
+        salts,
+        root: calculatedRoot
+      };
+
+      send(ws, {
+        type: 'reveal_accepted',
+        ok: true,
+        root: calculatedRoot
+      });
+
+      send(room.players[1 - playerIndex], {
+        type: 'opponent_reveal_status',
+        revealed: true
+      });
+
+      // Publish both boards after both valid reveals
+      if (room.revealed[0] && room.revealed[1]) {
+        for (const player of room.players) {
+          send(player, {
+            type: 'game_complete',
+            winner: room.winner,
+            boards: room.revealedBoards
+          });
+        }
+      }
+
+      return;
+    }
+
+    // UNKNOWN MESSAGE
     return send(ws, {
       type: 'error',
       reason: 'unknown message type'
