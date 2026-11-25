@@ -161,6 +161,7 @@ wss.on('connection', (ws) => {
         room = {
           players: [],
           roots: {},
+          rootVerifying: [false, false],
           turn: 0,
           currentPlayer: 0,
           shots: [new Set(), new Set()],
@@ -265,12 +266,19 @@ wss.on('connection', (ws) => {
         });
       }
 
-      if (room.roots[playerIndex] !== undefined) {
+      // Prevent duplicate submissions and concurrent verification
+      if (
+        room.roots[playerIndex] !== undefined ||
+        room.rootVerifying[playerIndex]
+      ) {
         return send(ws, {
           type: 'error',
-          reason: 'root already submitted'
+          reason: 'root already submitted or verification in progress'
         });
       }
+
+      // Lock this player's root verification
+      room.rootVerifying[playerIndex] = true;
 
       let valid = false;
 
@@ -278,6 +286,9 @@ wss.on('connection', (ws) => {
         valid = await verifySetup(m.proof, [m.root]);
       } catch (error) {
         console.error('Setup verification error:', error.message);
+      } finally {
+        // Always release the lock
+        room.rootVerifying[playerIndex] = false;
       }
 
       if (

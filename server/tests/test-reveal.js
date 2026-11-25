@@ -4,6 +4,16 @@ import WebSocket from 'ws';
 import { keygen, prove } from '../../shared/schnorr.js';
 import { buildPoseidon } from 'circomlibjs';
 import { groth16 } from 'snarkjs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const SETUP_WASM = path.resolve(__dirname, '../../circuits/build/setup_js/setup.wasm');
+const SETUP_ZKEY = path.resolve(__dirname, '../../circuits/build/setup_final.zkey');
+const SHOT_WASM = path.resolve(__dirname, '../../circuits/build/shot_js/shot.wasm');
+const SHOT_ZKEY = path.resolve(__dirname, '../../circuits/build/shot_final.zkey');
 
 const HTTP_URL = 'http://localhost:8080';
 const WS_URL = 'ws://localhost:8080';
@@ -91,8 +101,8 @@ async function createBoard(shipPositions, saltOffset) {
 
   const { proof, publicSignals } = await groth16.fullProve(
     { root, ships: ships.map(String), salts },
-    '../circuits/build/setup_js/setup.wasm',
-    '../circuits/build/setup_final.zkey'
+    SETUP_WASM,
+    SETUP_ZKEY
   );
 
   assert.equal(publicSignals[0], root);
@@ -131,8 +141,8 @@ async function createShotProof(board, cell, turn, gameId) {
 
   const { proof } = await groth16.fullProve(
     input,
-    '../circuits/build/shot_js/shot.wasm',
-    '../circuits/build/shot_final.zkey'
+    SHOT_WASM,
+    SHOT_ZKEY
   );
 
   return { proof, answer: String(ship) };

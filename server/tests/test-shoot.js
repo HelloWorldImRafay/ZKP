@@ -4,9 +4,24 @@ import WebSocket from 'ws';
 import { keygen, prove } from '../../shared/schnorr.js';
 import { buildPoseidon } from 'circomlibjs';
 import { groth16 } from 'snarkjs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const HTTP_URL = 'http://localhost:8080';
 const WS_URL = 'ws://localhost:8080';
+
+const SETUP_WASM = path.resolve(
+  __dirname,
+  '../../circuits/build/setup_js/setup.wasm'
+);
+
+const SETUP_ZKEY = path.resolve(
+  __dirname,
+  '../../circuits/build/setup_final.zkey'
+);
 
 const poseidon = await buildPoseidon();
 const F = poseidon.F;
@@ -85,8 +100,8 @@ async function createSetupProof(shipPositions, saltOffset) {
 
   const { proof, publicSignals } = await groth16.fullProve(
     { root, ships: ships.map(String), salts },
-    '../circuits/build/setup_js/setup.wasm',
-    '../circuits/build/setup_final.zkey'
+    SETUP_WASM,
+    SETUP_ZKEY
   );
 
   assert.equal(publicSignals.length, 1);
