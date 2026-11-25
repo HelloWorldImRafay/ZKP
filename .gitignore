@@ -11,4 +11,4 @@ circuits/build/*.r1cs
 circuits/build/*.sym
 circuits/build/*_0000.zkey
 circuits/build/*_js/
-
+zk-battleship.zip
