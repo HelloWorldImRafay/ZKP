@@ -125,6 +125,9 @@ wss.on('connection', (ws) => {
           players: [],
           roots: {},
           turn: 0,
+          currentPlayer: 0,
+          shots: [new Set(), new Set()],
+          pendingShot: null,
           gameId: randomBytes(16).toString('hex'),
           status: 'waiting',
           ready: false
@@ -187,7 +190,6 @@ wss.on('connection', (ws) => {
     if (m.type === 'root') {
       const room = rooms.get(ws.roomId);
 
-      // Player must belong to an active two-player room
       if (
         !room ||
         room.status !== 'active' ||
@@ -211,6 +213,7 @@ wss.on('connection', (ws) => {
       // Validate root and proof structure
       if (
         typeof m.root !== 'string' ||
+        m.root.length > 80 ||
         !/^(0|[1-9]\d*)$/.test(m.root) ||
         BigInt(m.root) >= FIELD_MODULUS ||
         typeof m.proof !== 'object' ||
@@ -238,6 +241,14 @@ wss.on('connection', (ws) => {
         valid = await verifySetup(m.proof, [m.root]);
       } catch (error) {
         console.error('Setup verification error:', error.message);
+      }
+
+      // Recheck room after asynchronous verification
+      if (
+        room.status !== 'active' ||
+        !room.players.includes(ws)
+      ) {
+        return;
       }
 
       if (!valid) {
@@ -284,9 +295,269 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    // TODO shoot: forward shot to the defending player.
-    // TODO answer: verify shot proof and prevent replay.
-    // TODO reveal: relay board and salts for final verification.
+    // SHOOT: attacker targets a cell on the opponent's board
+    if (m.type === 'shoot') {
+      const room = rooms.get(ws.roomId);
+
+      if (
+        !room ||
+        room.status !== 'active' ||
+        !room.ready ||
+        room.players.length !== 2
+      ) {
+        return send(ws, {
+          type: 'error',
+          reason: 'game is not ready'
+        });
+      }
+
+      const playerIndex = room.players.indexOf(ws);
+
+      if (playerIndex === -1) {
+        return send(ws, {
+          type: 'error',
+          reason: 'player not found'
+        });
+      }
+
+      // Only the current player can shoot
+      if (playerIndex !== room.currentPlayer) {
+        return send(ws, {
+          type: 'error',
+          reason: 'not your turn'
+        });
+      }
+
+      // Validate target cell: 4x4 board has cells 0-15
+      if (
+        !Number.isInteger(m.cell) ||
+        m.cell < 0 ||
+        m.cell >= 16
+      ) {
+        return send(ws, {
+          type: 'error',
+          reason: 'invalid cell'
+        });
+      }
+
+      // Prevent another shot while one is pending
+      if (room.pendingShot !== null) {
+        return send(ws, {
+          type: 'error',
+          reason: 'previous shot is still pending'
+        });
+      }
+
+      // Prevent repeated shots by this player
+      if (room.shots[playerIndex].has(m.cell)) {
+        return send(ws, {
+          type: 'error',
+          reason: 'cell already targeted'
+        });
+      }
+
+      const defenderIndex = 1 - playerIndex;
+
+      // Both players must have verified board commitments
+      if (
+        room.roots[playerIndex] === undefined ||
+        room.roots[defenderIndex] === undefined
+      ) {
+        return send(ws, {
+          type: 'error',
+          reason: 'both board roots must be verified'
+        });
+      }
+
+      const nextTurn = room.turn + 1;
+
+      // Store shot while waiting for defender's proof
+      room.pendingShot = {
+        attackerIndex: playerIndex,
+        defenderIndex,
+        cell: m.cell,
+        turn: nextTurn,
+        gameId: room.gameId,
+        verifying: false
+      };
+
+      // Forward shot to the defender
+      send(room.players[defenderIndex], {
+        type: 'incoming_shot',
+        cell: m.cell,
+        turn: nextTurn,
+        gameId: room.gameId
+      });
+
+      // Confirm to the attacker
+      return send(ws, {
+        type: 'shot_sent',
+        cell: m.cell,
+        turn: nextTurn
+      });
+    }
+
+    // ANSWER: defender submits a Groth16 proof
+    if (m.type === 'answer') {
+      const room = rooms.get(ws.roomId);
+
+      if (
+        !room ||
+        room.status !== 'active' ||
+        !room.ready ||
+        room.players.length !== 2
+      ) {
+        return send(ws, {
+          type: 'error',
+          reason: 'game is not ready'
+        });
+      }
+
+      const defenderIndex = room.players.indexOf(ws);
+
+      if (defenderIndex === -1) {
+        return send(ws, {
+          type: 'error',
+          reason: 'player not found'
+        });
+      }
+
+      const pending = room.pendingShot;
+
+      if (!pending) {
+        return send(ws, {
+          type: 'error',
+          reason: 'no pending shot'
+        });
+      }
+
+      // Only the targeted defender may answer
+      if (defenderIndex !== pending.defenderIndex) {
+        return send(ws, {
+          type: 'error',
+          reason: 'you are not the defender'
+        });
+      }
+
+      // Prevent concurrent answer verification
+      if (pending.verifying) {
+        return send(ws, {
+          type: 'error',
+          reason: 'answer verification already in progress'
+        });
+      }
+
+      // The answer must be a string: "0" or "1"
+      if (m.answer !== '0' && m.answer !== '1') {
+        return send(ws, {
+          type: 'error',
+          reason: 'answer must be 0 or 1'
+        });
+      }
+
+      // Validate proof structure
+      if (
+        typeof m.proof !== 'object' ||
+        m.proof === null ||
+        Array.isArray(m.proof)
+      ) {
+        return send(ws, {
+          type: 'error',
+          reason: 'invalid proof structure'
+        });
+      }
+
+      const defenderRoot = room.roots[defenderIndex];
+
+      if (defenderRoot === undefined) {
+        return send(ws, {
+          type: 'error',
+          reason: 'defender root not found'
+        });
+      }
+
+      // Convert hexadecimal game ID to a decimal field value
+      const gameIdForCircuit =
+        BigInt('0x' + pending.gameId).toString();
+
+      // Build public signals from trusted server-side state
+      // Order: root, cell, turn, gameId, answer
+      const publicSignals = [
+        defenderRoot,
+        String(pending.cell),
+        String(pending.turn),
+        gameIdForCircuit,
+        m.answer
+      ];
+
+      // Lock pending shot during asynchronous verification
+      pending.verifying = true;
+
+      let valid = false;
+
+      try {
+        valid = await verifyShot(m.proof, publicSignals);
+      } catch (error) {
+        console.error('Shot verification error:', error.message);
+      }
+
+      // Recheck the game and pending shot after verification
+      if (
+        room.status !== 'active' ||
+        !room.players.includes(ws) ||
+        room.pendingShot !== pending
+      ) {
+        return;
+      }
+
+      if (!valid) {
+        pending.verifying = false;
+
+        return send(ws, {
+          type: 'answer_accepted',
+          ok: false,
+          reason: 'invalid shot proof'
+        });
+      }
+
+      // Record the verified shot
+      room.shots[pending.attackerIndex].add(pending.cell);
+
+      // Advance the turn
+      room.turn = pending.turn;
+      room.currentPlayer = pending.defenderIndex;
+
+      // Clear pending shot
+      room.pendingShot = null;
+
+      // Notify attacker of the verified hit/miss
+      send(room.players[pending.attackerIndex], {
+        type: 'shot_result',
+        cell: pending.cell,
+        answer: Number(m.answer),
+        turn: pending.turn
+      });
+
+      // Confirm successful verification to defender
+      send(ws, {
+        type: 'answer_accepted',
+        ok: true,
+        turn: pending.turn
+      });
+
+      // Notify both players of the next turn
+      for (let i = 0; i < room.players.length; i++) {
+        send(room.players[i], {
+          type: 'turn_update',
+          currentPlayer: room.currentPlayer,
+          turn: room.turn + 1
+        });
+      }
+
+      return;
+    }
+
+    // REVEAL WILL BE IMPLEMENTED NEXT
 
     return send(ws, {
       type: 'error',
@@ -303,21 +574,17 @@ wss.on('connection', (ws) => {
 
     if (!room) return;
 
-    // Remove disconnected player
     room.players = room.players.filter(player => player !== ws);
     ws.roomId = null;
 
-    // Delete room if it was still waiting
     if (room.status === 'waiting') {
       rooms.delete(roomId);
       return;
     }
 
-    // Active game becomes abandoned
     if (room.status === 'active') {
       room.status = 'abandoned';
 
-      // Notify remaining player
       for (const player of room.players) {
         send(player, {
           type: 'opponent_disconnected',
@@ -332,4 +599,3 @@ wss.on('connection', (ws) => {
 server.listen(PORT, () => {
   console.log(`server on :${PORT}`);
 });
-
