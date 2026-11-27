@@ -30,10 +30,31 @@ export function revokePublicKey(publicKey, reason = 'Key revoked') {
 }
 
 function createRoomRecord(roomId, gameId) {
-  db.prepare(`
+  const result = db.prepare(`
     INSERT INTO rooms (roomId, gameId, status)
     VALUES (?, ?, 'waiting')
+
+    ON CONFLICT(roomId) DO UPDATE SET
+      gameId = excluded.gameId,
+      status = 'waiting',
+      winner = NULL,
+      createdAt = CURRENT_TIMESTAMP,
+      endedAt = NULL
+
+    WHERE rooms.status = 'abandoned'
+      AND NOT EXISTS (
+        SELECT 1 FROM player_roots
+        WHERE player_roots.roomId = rooms.roomId
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM turns
+        WHERE turns.roomId = rooms.roomId
+      )
   `).run(roomId, gameId);
+
+  if (result.changes === 0) {
+    throw new Error('Room ID cannot be reused');
+  }
 }
 
 function updateRoomStatus(roomId, status) {
