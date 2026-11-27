@@ -69,6 +69,7 @@ type GameInfo = {
 };
 
 export default function BoardSetup() {
+  const [tourStep, setTourStep] = useState<number | null>(null);
   const [password, setPassword] = useState("");
   const [hasWallet, setHasWallet] = useState(false);
   const [wallet, setWallet] = useState<{ pk: string; sk: Uint8Array } | null>(null);
@@ -112,6 +113,33 @@ export default function BoardSetup() {
   const [opponentRevealed, setOpponentRevealed] = useState(false);
   const [revealedBoards, setRevealedBoards] = useState<RevealedBoard[] | null>(null);
 
+  const tourSteps = [
+  {
+    title: "1. Wallet & Schnorr Authentication",
+    description:
+      "Each player creates a cryptographic wallet. Schnorr identification allows the server to verify ownership of a private key without receiving that private key."
+  },
+  {
+    title: "2. Board Commitment with Merkle Tree",
+    description:
+      "Your five ship cells and random salts are hashed using Poseidon. The resulting Merkle root commits to your board without revealing its contents."
+  },
+  {
+    title: "3. Zero-Knowledge Setup Proof",
+    description:
+      "You generate a Groth16 proof showing that your committed board contains exactly five valid ship cells, without revealing their positions."
+  },
+  {
+    title: "4. Zero-Knowledge Shot Verification",
+    description:
+      "When your opponent attacks, you generate a Groth16 proof that the hit or miss answer matches the cell in your committed board."
+  },
+  {
+    title: "5. Final Board Reveal",
+    description:
+      "After the game, both players reveal their boards and salts. The server recomputes the Merkle roots and checks them against the original commitments."
+  }
+];
   const shipCount = ships.reduce(
     (total, cell) => total + cell,
     0
@@ -379,11 +407,14 @@ export default function BoardSetup() {
     }
 
     if (message.type === "game_complete") {
-      setRevealedBoards(message.boards ?? null);
-      setWinner(message.winner ?? null);
-      setRoomStatus("Both boards were revealed and verified. Game complete!");
-      return;
-    }
+  console.log("GAME COMPLETE MESSAGE:", message);
+  console.log("REVEALED BOARDS:", message.boards);
+
+  setRevealedBoards(message.boards ?? null);
+  setWinner(message.winner ?? null);
+  setRoomStatus("Both boards were revealed and verified. Game complete!");
+  return;
+}
 
     if (message.type === "opponent_disconnected") {
       setRoomStatus("Your opponent disconnected.");
@@ -738,6 +769,128 @@ export default function BoardSetup() {
           Private multiplayer battleship
         </p>
 
+
+{/* Security and Privacy Explanation */}
+<div className="mb-6 rounded-xl border border-blue-800 bg-blue-950/20 p-4">
+  <h2 className="text-lg font-bold text-blue-300 mb-3">
+    🔐 Security & Privacy
+  </h2>
+
+  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+    <div className="rounded-lg bg-zinc-950 p-3">
+      <h3 className="font-semibold text-green-400 mb-2">
+        What the server sees
+      </h3>
+      <ul className="text-sm text-zinc-300 space-y-2">
+        <li>✓ Your public key</li>
+        <li>✓ Your Merkle commitment root</li>
+        <li>✓ Shot coordinates</li>
+        <li>✓ Zero-knowledge proofs</li>
+        <li>✓ Game and turn information</li>
+      </ul>
+    </div>
+
+    <div className="rounded-lg bg-zinc-950 p-3">
+      <h3 className="font-semibold text-blue-400 mb-2">
+        What stays private during gameplay
+      </h3>
+      <ul className="text-sm text-zinc-300 space-y-2">
+        <li>🔒 Your private signing key</li>
+        <li>🔒 Hidden ship positions</li>
+        <li>🔒 Merkle salts</li>
+        <li>🔒 Your unrevealed board</li>
+      </ul>
+    </div>
+  </div>
+
+  <p className="text-xs text-zinc-400 mt-3">
+    Zero-knowledge proofs allow the server to verify your shot
+    answers without learning your hidden board. After the game,
+    both players reveal their boards and salts for final verification.
+  </p>
+</div>
+
+{/* Guided Project Walkthrough */}
+<div className="mb-6 rounded-xl border border-purple-800 bg-purple-950/20 p-4">
+  <div className="flex items-center justify-between gap-3">
+    <div>
+      <h2 className="font-bold text-purple-300">
+        Project Walkthrough
+      </h2>
+      <p className="text-xs text-zinc-400 mt-1">
+        Learn how the cryptography works, step by step.
+      </p>
+    </div>
+
+    <button
+      onClick={() => setTourStep(0)}
+      className="rounded-lg bg-purple-700 px-4 py-2 text-sm font-semibold hover:bg-purple-600"
+    >
+      Start Tour
+    </button>
+  </div>
+
+  {tourStep !== null && (
+    <div className="mt-4 rounded-lg border border-purple-800 bg-zinc-950 p-4">
+      <div className="flex justify-between text-xs text-zinc-400 mb-3">
+        <span>
+          Step {tourStep + 1} of {tourSteps.length}
+        </span>
+        <button
+          onClick={() => setTourStep(null)}
+          className="text-red-400 hover:text-red-300"
+        >
+          Close Tour
+        </button>
+      </div>
+
+      <div className="mb-3 h-1.5 rounded-full bg-zinc-800">
+        <div
+          className="h-1.5 rounded-full bg-purple-500 transition-all"
+          style={{
+            width: `${((tourStep + 1) / tourSteps.length) * 100}%`
+          }}
+        />
+      </div>
+
+      <h3 className="font-bold text-lg text-white mb-2">
+        {tourSteps[tourStep].title}
+      </h3>
+
+      <p className="text-sm text-zinc-300 leading-relaxed">
+        {tourSteps[tourStep].description}
+      </p>
+
+      <div className="flex justify-between mt-5 gap-3">
+        <button
+          onClick={() => setTourStep(Math.max(0, tourStep - 1))}
+          disabled={tourStep === 0}
+          className="rounded-lg border border-zinc-700 px-4 py-2 text-sm disabled:opacity-30"
+        >
+          Previous
+        </button>
+
+        {tourStep === tourSteps.length - 1 ? (
+          <button
+            onClick={() => setTourStep(null)}
+            className="rounded-lg bg-green-700 px-4 py-2 text-sm font-semibold hover:bg-green-600"
+          >
+            Finish Tour
+          </button>
+        ) : (
+          <button
+            onClick={() => setTourStep(tourStep + 1)}
+            className="rounded-lg bg-purple-700 px-4 py-2 text-sm font-semibold hover:bg-purple-600"
+          >
+            Next
+          </button>
+        )}
+      </div>
+    </div>
+  )}
+</div>
+
+
         {!wallet ? (
           <>
             <h2 className="font-semibold mb-3">
@@ -757,16 +910,22 @@ export default function BoardSetup() {
             />
 
             <button
-              onClick={handleWallet}
-              disabled={loading || password.length < 8}
-              className="w-full rounded-lg bg-blue-600 px-4 py-3 font-semibold hover:bg-blue-500 disabled:opacity-40"
-            >
-              {loading
-                ? "Please wait..."
-                : hasWallet
-                  ? "Unlock Wallet"
-                  : "Create Wallet"}
-            </button>
+  onClick={handleWallet}
+  disabled={loading || password.length < 8}
+  className="w-full rounded-lg bg-blue-600 px-4 py-3 font-semibold hover:bg-blue-500 disabled:opacity-40"
+>
+  {loading
+    ? "Please wait..."
+    : hasWallet
+      ? "Unlock Wallet"
+      : "Create Wallet"}
+</button>
+
+<p className="text-xs text-zinc-400 mt-2">
+  ⓘ Your wallet generates a Schnorr key pair. The private key
+  is encrypted and stored in your browser, while the public key
+  is used to identify you to the server.
+</p>
           </>
         ) : (
           <>
@@ -808,6 +967,7 @@ export default function BoardSetup() {
               </div>
 
               {!serverConnected ? (
+                <>
                 <button
                   onClick={handleConnect}
                   disabled={connecting || !wallet}
@@ -815,6 +975,12 @@ export default function BoardSetup() {
                 >
                   {connecting ? "Authenticating..." : "Connect to Server"}
                 </button>
+                 <p className="mt-2 text-xs text-zinc-400">
+      ⓘ The server sends a fresh nonce. Your browser signs it using
+      your Schnorr private key to prove ownership. Your private key
+      is never transmitted to the server.
+    </p>
+      </>
               ) : (
                 <button
                   onClick={handleDisconnect}
@@ -854,6 +1020,11 @@ export default function BoardSetup() {
                   Join Room
                 </button>
 
+                <p className="mt-2 text-xs text-zinc-400">
+  ⓘ Join a room using its Room ID. The server pairs two players
+  and coordinates the game, including turns and shot submissions.
+</p>
+
                 {roomStatus && (
                   <p className="text-sm text-center text-zinc-300 mt-4">
                     {roomStatus}
@@ -875,6 +1046,12 @@ export default function BoardSetup() {
                         ? "Board Proof Verified"
                         : "Submit Board Commitment"}
                     </button>
+                    <p className="mt-2 text-xs text-zinc-400">
+  ⓘ Your browser sends the Merkle root and Groth16 setup proof
+  to the server. The server verifies the proof before accepting
+  your board commitment. Your ship positions and salts remain
+  private during gameplay.
+</p>
                   </div>
                 )}
 
@@ -953,6 +1130,12 @@ export default function BoardSetup() {
                   >
                     {loading ? "Preparing board..." : "Commit Board"}
                   </button>
+                  <p className="mt-2 text-xs text-zinc-400">
+  ⓘ Your browser generates random salts, builds a Poseidon
+  Merkle tree, and creates a cryptographic commitment to your
+  board. A Groth16 setup proof demonstrates that your board
+  contains exactly 5 ship cells without revealing their positions.
+</p>
                 </>
               )}
 
@@ -991,6 +1174,12 @@ export default function BoardSetup() {
                 <h2 className="text-xl font-bold mb-3">
                   Battle Arena
                 </h2>
+                 <p className="mb-4 text-xs text-zinc-400">
+      ⓘ When your opponent shoots at a cell, your browser uses
+      your private board and salts to generate a Groth16 proof
+      showing whether the shot is a hit or miss. The server
+      verifies this proof without learning your complete board.
+    </p>
 
                 <div className="rounded-lg bg-zinc-900 p-3 mb-4">
                   <p className="text-sm text-zinc-400">
@@ -1071,6 +1260,13 @@ export default function BoardSetup() {
                     <p className="text-sm text-zinc-300 mb-3">
                       Reveal your ships and salts so the server can recompute your Merkle root and compare it with your original commitment.
                     </p>
+                    <p className="text-xs text-zinc-400 mb-3">
+      ⓘ This happens only after the game ends. The server rebuilds
+      your Poseidon Merkle tree using the revealed ships and salts,
+      then checks whether the resulting root matches your previously
+      accepted commitment. This helps detect any attempt to change
+      your board during the game.
+    </p>
                     <button
                       onClick={handleReveal}
                       disabled={revealAccepted || !privateBoard}
@@ -1096,10 +1292,12 @@ export default function BoardSetup() {
                                   <div
                                     key={cell}
                                     className={`aspect-square rounded border flex items-center justify-center text-sm ${
-                                      ship === 1 ? "bg-blue-700 border-blue-400" : "bg-zinc-800 border-zinc-700"
+                                      Number(ship) === 1
+  ? "bg-blue-700 border-blue-400"
+  : "bg-zinc-800 border-zinc-700"
                                     }`}
                                   >
-                                    {ship === 1 ? "🚢" : ""}
+                                    {Number(ship) === 1 ? "🚢" : ""}
                                   </div>
                                 ))}
                               </div>
