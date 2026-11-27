@@ -1,5 +1,5 @@
 
-import { keygen } from "./schnorr.js";
+import { keygen, publicKeyFromPrivateKey } from "./schnorr.js";
 
 const DB_NAME = "zkBattleshipWallet";
 const STORE_NAME = "wallets";
@@ -192,12 +192,22 @@ export async function unlockWallet(password) {
     );
 
     const privateKeyHex = new TextDecoder().decode(decrypted);
-    const sk = hexToBytes(privateKeyHex);
+const sk = hexToBytes(privateKeyHex);
 
-    return {
-      sk,
-      pk: record.publicKey
-    };
+// Verify that the decrypted private key matches the stored public key.
+const derivedPublicKey = publicKeyFromPrivateKey(sk);
+
+if (
+  typeof record.publicKey !== "string" ||
+  derivedPublicKey !== record.publicKey.toLowerCase()
+) {
+  throw new Error("Wallet public/private key mismatch");
+}
+
+return {
+  sk,
+  pk: record.publicKey
+};
   } catch {
     throw new Error("Incorrect password or corrupted wallet");
   }

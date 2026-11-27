@@ -34,7 +34,7 @@ const input = {
 
 console.log("Generating shot proof...");
 
-const { proof, publicSignals } = await groth16.fullProve(
+const {  publicSignals } = await groth16.fullProve(
   input,
   "./public/zk/shot.wasm",
   "./public/zk/shot_final.zkey"

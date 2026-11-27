@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import {
   createWallet,
@@ -34,8 +34,32 @@ type PrivateBoard = {
   proof: object;
   tree: {
     root: string;
-    levels: any[][];
+    levels: unknown[][];
   };
+};
+
+type RevealedBoard = {
+  ships: number[];
+  salts: string[];
+  root: string;
+};
+
+type ServerMessage = {
+  type: string;
+  roomId?: string;
+  gameId?: string;
+  playerIndex?: number;
+  opponentPk?: string;
+  ok?: boolean;
+  reason?: string;
+  root?: string;
+  cell?: number;
+  turn?: number;
+  answer?: number | string;
+  currentPlayer?: number;
+  winner?: number;
+  revealed?: boolean;
+  boards?: RevealedBoard[];
 };
 
 type GameInfo = {
@@ -79,7 +103,6 @@ export default function BoardSetup() {
   const [turn, setTurn] = useState(1);
   const [targetedCells, setTargetedCells] = useState<Record<number, number>>({});
   const [incomingResults, setIncomingResults] = useState<Record<number, number>>({});
-  const [incomingCell, setIncomingCell] = useState<number | null>(null);
   const [pendingIncomingAnswer, setPendingIncomingAnswer] = useState<{ cell: number; answer: number } | null>(null);
   const [pendingShot, setPendingShot] = useState(false);
   const [generatingAnswer, setGeneratingAnswer] = useState(false);
@@ -87,7 +110,7 @@ export default function BoardSetup() {
   const [winner, setWinner] = useState<number | null>(null);
   const [revealAccepted, setRevealAccepted] = useState(false);
   const [opponentRevealed, setOpponentRevealed] = useState(false);
-  const [revealedBoards, setRevealedBoards] = useState<any[] | null>(null);
+  const [revealedBoards, setRevealedBoards] = useState<RevealedBoard[] | null>(null);
 
   const shipCount = ships.reduce(
     (total, cell) => total + cell,
@@ -115,7 +138,7 @@ export default function BoardSetup() {
     setTurn(1);
     setTargetedCells({});
     setIncomingResults({});
-    setIncomingCell(null);
+
     setPendingIncomingAnswer(null);
     setPendingShot(false);
     setGeneratingAnswer(false);
@@ -176,7 +199,7 @@ export default function BoardSetup() {
   }
 
   // Handle incoming messages from the server.
-  async function handleServerMessage(message: any) {
+  const handleServerMessage = useCallback(async (message: ServerMessage) => {
     if (message.type === "room_waiting") {
       setRoomStatus(
         `Waiting for another player in room ${message.roomId}...`
@@ -186,13 +209,13 @@ export default function BoardSetup() {
 
     if (message.type === "room_ready") {
       setGameInfo({
-        gameId: message.gameId,
-        playerIndex: message.playerIndex,
-        opponentPk: message.opponentPk
+        gameId: message.gameId!,
+        playerIndex: message.playerIndex!,
+        opponentPk: message.opponentPk!
       });
 
       setRoomStatus(
-        `Room ready! You are Player ${message.playerIndex + 1}.`
+        `Room ready! You are Player ${message.playerIndex! + 1}.`
       );
       return;
     }
@@ -203,13 +226,13 @@ export default function BoardSetup() {
         setRoomStatus("Your board commitment was verified!");
       } else {
         setRootAccepted(false);
-        setRoomStatus(`Board verification failed: ${message.reason}`);
+        setRoomStatus(`Board verification failed: ${message.reason ?? "Unknown reason"}`);
       }
       return;
     }
 
     if (message.type === "opponent_root") {
-      setOpponentRoot(message.root);
+      setOpponentRoot(message.root ?? "");
       setRoomStatus("Opponent's board commitment received!");
       return;
     }
@@ -229,7 +252,7 @@ export default function BoardSetup() {
         return;
       }
 
-      setIncomingCell(message.cell);
+
       setGeneratingAnswer(true);
       setRoomStatus(
         `Opponent targeted cell ${message.cell}. Generating proof...`
@@ -240,16 +263,16 @@ export default function BoardSetup() {
           ships: privateBoard.ships,
           salts: privateBoard.salts,
           levels: privateBoard.tree.levels,
-          cell: message.cell,
-          turn: message.turn,
-          gameId: message.gameId
+          cell: message.cell!,
+          turn: message.turn!,
+          gameId: message.gameId!
         });
 
         if (socket.readyState !== WebSocket.OPEN) {
           throw new Error("Server connection was lost.");
         }
 
-        setPendingIncomingAnswer({ cell: message.cell, answer: result.answer });
+        setPendingIncomingAnswer({ cell: message.cell!, answer: result.answer });
 
         socket.send(JSON.stringify({
           type: "answer",
@@ -277,7 +300,7 @@ export default function BoardSetup() {
     if (message.type === "shot_result") {
       setTargetedCells(previous => ({
         ...previous,
-        [message.cell]: Number(message.answer)
+        [message.cell!]: Number(message.answer)
       }));
 
       setPendingShot(false);
@@ -302,7 +325,7 @@ export default function BoardSetup() {
         }
         setRoomStatus("Your shot proof was accepted by the server.");
       } else {
-        setRoomStatus(`Answer rejected: ${message.reason}`);
+        setRoomStatus(`Answer rejected: ${message.reason ?? "Unknown reason"}`);
       }
 
       return;
@@ -317,17 +340,17 @@ export default function BoardSetup() {
     }
 
     if (message.type === "turn_update") {
-      setCurrentPlayer(message.currentPlayer);
-      setTurn(message.turn);
+      setCurrentPlayer(message.currentPlayer!);
+      setTurn(message.turn!);
       setPendingShot(false);
-      setIncomingCell(null);
+
 
       return;
     }
 
     if (message.type === "game_over") {
       setGameOver(true);
-      setWinner(message.winner);
+      setWinner(message.winner ?? null);
 
       setRoomStatus(
         message.winner === gameInfo?.playerIndex
@@ -344,7 +367,7 @@ export default function BoardSetup() {
         setRoomStatus("Your revealed board matches your original commitment.");
       } else {
         setRevealAccepted(false);
-        setRoomStatus(`Board reveal rejected: ${message.reason}`);
+        setRoomStatus(`Board reveal rejected: ${message.reason ?? "Unknown reason"}`);
       }
       return;
     }
@@ -356,8 +379,8 @@ export default function BoardSetup() {
     }
 
     if (message.type === "game_complete") {
-      setRevealedBoards(message.boards);
-      setWinner(message.winner);
+      setRevealedBoards(message.boards ?? null);
+      setWinner(message.winner ?? null);
       setRoomStatus("Both boards were revealed and verified. Game complete!");
       return;
     }
@@ -369,10 +392,9 @@ export default function BoardSetup() {
 
     if (message.type === "error") {
       setPendingShot(false);
-      setRoomStatus(`Server error: ${message.reason}`);
+      setRoomStatus(`Server error: ${message.reason ?? "Unknown error"}`);
     }
-  }
-
+  }, [privateBoard, gameInfo, socket, pendingIncomingAnswer]);
 
   // Keep the WebSocket listener synchronized with the latest game state.
   useEffect(() => {
@@ -390,7 +412,7 @@ export default function BoardSetup() {
 
     socket.addEventListener("message", handleMessage);
     return () => socket.removeEventListener("message", handleMessage);
-  }, [socket, privateBoard, gameInfo, incomingCell, pendingIncomingAnswer]);
+  }, [socket, handleServerMessage]);
 
   // Authenticate the wallet with the backend.
   async function handleConnect() {
@@ -436,6 +458,44 @@ export default function BoardSetup() {
       setConnecting(false);
     }
   }
+
+
+  // Lock the wallet and clear sensitive in-memory data.
+  function handleLockWallet() {
+    if (connecting || serverConnected) {
+      setStatus("Disconnect from the server before locking your wallet.");
+      return;
+    }
+
+    if (socket && socket.readyState !== WebSocket.CLOSED) {
+      setStatus("Wait for the server connection to close before locking.");
+      return;
+    }
+
+    // Clear decrypted wallet credentials.
+    setWallet(null);
+    setPassword("");
+
+    // Clear private board data from React state.
+    setShips(Array(BOARD_SIZE).fill(0));
+    setPrivateBoard(null);
+    setRoot("");
+    setSetupProof(null);
+    setBoardReady(false);
+
+    // Clear game and connection-related state.
+    setSocket(null);
+    setGameInfo(null);
+    setRootAccepted(false);
+    setOpponentRoot("");
+    setGameStarted(false);
+    setRoomStatus("");
+    setRoomId("");
+    resetGameState();
+
+    setStatus("Wallet locked. Your encrypted wallet and saved board are preserved.");
+  }
+
 
   function handleDisconnect() {
     if (socket) {
@@ -724,6 +784,15 @@ export default function BoardSetup() {
               </p>
             </div>
 
+            {/* Lock Wallet button */}
+            <button
+              onClick={handleLockWallet}
+              disabled={connecting || serverConnected}
+              className="w-full mb-6 rounded-lg border border-amber-700 px-4 py-3 font-semibold text-amber-400 hover:bg-amber-950 disabled:opacity-40"
+            >
+              Lock Wallet
+            </button>
+
             {/* Server connection */}
             <div className="mb-6 rounded-lg border border-zinc-700 bg-zinc-950 p-4">
               <div className="flex justify-between items-center mb-3">
@@ -948,7 +1017,7 @@ export default function BoardSetup() {
                 </div>
 
                 <h3 className="font-semibold mb-2">
-                  Opponent's board — select a cell
+                  Opponent&apos;s board — select a cell
                 </h3>
 
                 <p className="text-xs text-zinc-400 mb-3">
@@ -992,7 +1061,7 @@ export default function BoardSetup() {
 
                 {pendingShot && (
                   <p className="text-sm text-yellow-400 mt-4">
-                    Waiting for the defender's verified answer...
+                    Waiting for the defender&apos;s verified answer...
                   </p>
                 )}
 
@@ -1023,14 +1092,14 @@ export default function BoardSetup() {
                             <div key={playerIndex}>
                               <p className="text-sm font-semibold mb-2">Player {playerIndex + 1}</p>
                               <div className="grid grid-cols-4 gap-1">
-                                {board.ships.map((ship: string, cell: number) => (
+                                {board.ships.map((ship, cell) => (
                                   <div
                                     key={cell}
                                     className={`aspect-square rounded border flex items-center justify-center text-sm ${
-                                      ship === "1" ? "bg-blue-700 border-blue-400" : "bg-zinc-800 border-zinc-700"
+                                      ship === 1 ? "bg-blue-700 border-blue-400" : "bg-zinc-800 border-zinc-700"
                                     }`}
                                   >
-                                    {ship === "1" ? "🚢" : ""}
+                                    {ship === 1 ? "🚢" : ""}
                                   </div>
                                 ))}
                               </div>
