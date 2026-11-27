@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { verify as verifySchnorr } from '../../shared/schnorr.js';
 import { verifyShot, verifySetup } from './verify.js';
+import db from './database/db.js';
 
 const PORT = process.env.PORT || 8080;
 const NONCE_TTL_MS = 60_000;
@@ -16,8 +17,73 @@ const poseidon = await buildPoseidon();
 const F = poseidon.F;
 
 const nonces = new Map();
-const banned = new Set();
 const rooms = new Map();
+
+
+// DATABASE HELPER FUNCTIONS
+
+export function revokePublicKey(publicKey, reason = 'Key revoked') {
+  db.prepare(`
+    INSERT OR IGNORE INTO banlist (publicKey, reason)
+    VALUES (?, ?)
+  `).run(publicKey, reason);
+}
+
+function createRoomRecord(roomId, gameId) {
+  db.prepare(`
+    INSERT INTO rooms (roomId, gameId, status)
+    VALUES (?, ?, 'waiting')
+  `).run(roomId, gameId);
+}
+
+function updateRoomStatus(roomId, status) {
+  db.prepare(`
+    UPDATE rooms
+    SET status = ?
+    WHERE roomId = ?
+  `).run(status, roomId);
+}
+
+function savePlayerRoot(roomId, playerIndex, merkleRoot) {
+  db.prepare(`
+    INSERT INTO player_roots
+      (roomId, playerIndex, merkleRoot, verified)
+    VALUES (?, ?, ?, 1)
+  `).run(roomId, playerIndex, merkleRoot);
+}
+
+function saveTurn(roomId, turn, attackerIndex, defenderIndex, cell, answer) {
+  db.prepare(`
+    INSERT INTO turns
+      (roomId, turnNumber, attackerIndex, defenderIndex, cell, answer, verified)
+    VALUES (?, ?, ?, ?, ?, ?, 1)
+  `).run(
+    roomId,
+    turn,
+    attackerIndex,
+    defenderIndex,
+    cell,
+    Number(answer)
+  );
+}
+
+function updateWinner(roomId, winner) {
+  db.prepare(`
+    UPDATE rooms
+    SET status = 'completed',
+        winner = ?,
+        endedAt = CURRENT_TIMESTAMP
+    WHERE roomId = ?
+  `).run(winner, roomId);
+}
+
+function logGameEvent(roomId, eventType, playerIndex = null, details = null) {
+  db.prepare(`
+    INSERT INTO game_logs (roomId, eventType, playerIndex, details)
+    VALUES (?, ?, ?, ?)
+  `).run(roomId, eventType, playerIndex, details);
+}
+
 
 const app = express();
 
@@ -100,7 +166,13 @@ wss.on('connection', (ws) => {
         });
       }
 
-      if (banned.has(m.pk)) {
+      const revokedKey = db.prepare(`
+        SELECT publicKey
+        FROM banlist
+        WHERE publicKey = ?
+      `).get(m.pk);
+
+      if (revokedKey) {
         return send(ws, {
           type: 'login',
           ok: false,
@@ -177,6 +249,9 @@ wss.on('connection', (ws) => {
         };
 
         rooms.set(roomId, room);
+
+        createRoomRecord(roomId, room.gameId);
+        logGameEvent(roomId, 'ROOM_CREATED');
       }
 
       if (room.status !== 'waiting' || room.players.length >= 2) {
@@ -194,6 +269,8 @@ wss.on('connection', (ws) => {
       }
 
       room.players.push(ws);
+      const playerIndex = room.players.length - 1;
+      logGameEvent(roomId, 'PLAYER_JOINED', playerIndex);
       ws.roomId = roomId;
 
       if (room.players.length === 1) {
@@ -204,6 +281,8 @@ wss.on('connection', (ws) => {
       }
 
       room.status = 'active';
+      updateRoomStatus(roomId, 'active');
+      logGameEvent(roomId, 'ROOM_STARTED');
 
       const playerA = room.players[0];
       const playerB = room.players[1];
@@ -307,6 +386,8 @@ wss.on('connection', (ws) => {
       }
 
       room.roots[playerIndex] = m.root;
+      savePlayerRoot(ws.roomId, playerIndex, m.root);
+      logGameEvent(ws.roomId, 'ROOT_VERIFIED', playerIndex);
 
       send(ws, {
         type: 'root_accepted',
@@ -550,6 +631,27 @@ wss.on('connection', (ws) => {
       }
 
       // Record verified shot
+          saveTurn(
+      ws.roomId,
+      pending.turn,
+      pending.attackerIndex,
+      pending.defenderIndex,
+      pending.cell,
+      m.answer
+    );
+
+    logGameEvent(
+      ws.roomId,
+      'SHOT_VERIFIED',
+      pending.attackerIndex,
+      JSON.stringify({
+        cell: pending.cell,
+        answer: Number(m.answer),
+        turn: pending.turn
+      })
+    );
+
+
       room.shots[pending.attackerIndex].add(pending.cell);
 
       // Count verified hits against defender
@@ -578,6 +680,17 @@ wss.on('connection', (ws) => {
       if (room.hits[pending.defenderIndex] >= 5) {
         room.gameOver = true;
         room.winner = pending.attackerIndex;
+        updateWinner(ws.roomId, room.winner);
+
+        logGameEvent(
+          ws.roomId,
+          'GAME_WON',
+          room.winner,
+          JSON.stringify({
+            loser: pending.defenderIndex,
+            turn: room.turn
+          })
+        );
 
         for (const player of room.players) {
           send(player, {
@@ -767,12 +880,29 @@ wss.on('connection', (ws) => {
     ws.roomId = null;
 
     if (room.status === 'waiting') {
-      rooms.delete(roomId);
-      return;
-    }
+  updateRoomStatus(roomId, 'abandoned');
 
-    if (room.status === 'active') {
+  logGameEvent(
+    roomId,
+    'ROOM_ABANDONED',
+    null,
+    'Player disconnected before the game started'
+  );
+
+  rooms.delete(roomId);
+  return;
+}
+
+    if (room.status === 'active' && !room.gameOver) {
       room.status = 'abandoned';
+      updateRoomStatus(roomId, 'abandoned');
+
+      logGameEvent(
+        roomId,
+        'ROOM_ABANDONED',
+        null,
+        'A player disconnected'
+      );
 
       for (const player of room.players) {
         send(player, {
@@ -785,6 +915,8 @@ wss.on('connection', (ws) => {
   });
 });
 
-server.listen(PORT, () => {
-  console.log(`server on :${PORT}`);
-});
+if (process.env.NODE_ENV !== 'test') {
+  server.listen(PORT, () => {
+    console.log(`server on :${PORT}`);
+  });
+}

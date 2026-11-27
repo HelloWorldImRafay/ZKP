@@ -10,29 +10,25 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const HTTP_URL = 'http://localhost:8080';
-const WS_URL = 'ws://localhost:8080';
-
-// Absolute paths for circuit artifacts
 const SETUP_WASM = path.resolve(
   __dirname,
   '../../circuits/build/setup_js/setup.wasm'
 );
-
 const SETUP_ZKEY = path.resolve(
   __dirname,
   '../../circuits/build/setup_final.zkey'
 );
-
 const SHOT_WASM = path.resolve(
   __dirname,
   '../../circuits/build/shot_js/shot.wasm'
 );
-
 const SHOT_ZKEY = path.resolve(
   __dirname,
   '../../circuits/build/shot_final.zkey'
 );
+
+const HTTP_URL = 'http://localhost:8080';
+const WS_URL = 'ws://localhost:8080';
 
 const poseidon = await buildPoseidon();
 const F = poseidon.F;
@@ -61,7 +57,6 @@ function waitFor(ws, expectedType, predicate = () => true, timeoutMs = 120000) {
 function connectPlayer() {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(WS_URL);
-
     ws.once('open', () => resolve(ws));
     ws.once('error', reject);
   });
@@ -75,13 +70,7 @@ async function loginPlayer(ws, name) {
   const proof = prove(sk, nonce);
 
   const loginPromise = waitFor(ws, 'login');
-
-  ws.send(JSON.stringify({
-    type: 'login',
-    pk,
-    nonce,
-    proof
-  }));
+  ws.send(JSON.stringify({ type: 'login', pk, nonce, proof }));
 
   const result = await loginPromise;
   assert.equal(result.ok, true);
@@ -98,8 +87,8 @@ async function createBoard(shipPositions, saltOffset) {
     salts.push(String(saltOffset + i));
   }
 
-  // Generate Merkle tree leaves
   const levels = [];
+
   let level = [];
 
   for (let i = 0; i < 16; i++) {
@@ -110,7 +99,6 @@ async function createBoard(shipPositions, saltOffset) {
 
   levels.push(level);
 
-  // Generate Merkle tree levels
   while (level.length > 1) {
     const next = [];
 
@@ -124,26 +112,15 @@ async function createBoard(shipPositions, saltOffset) {
 
   const root = F.toString(level[0]);
 
-  // Generate Groth16 setup proof
   const { proof, publicSignals } = await groth16.fullProve(
-    {
-      root,
-      ships: ships.map(String),
-      salts
-    },
+    { root, ships: ships.map(String), salts },
     SETUP_WASM,
     SETUP_ZKEY
   );
 
   assert.equal(publicSignals[0], root);
 
-  return {
-    root,
-    proof,
-    ships,
-    salts,
-    levels
-  };
+  return { root, proof, ships, salts, levels };
 }
 
 function getSiblings(levels, cell) {
@@ -161,122 +138,12 @@ function getSiblings(levels, cell) {
   return siblings;
 }
 
-async function createShotProof(board, cell, turn, gameId) {
-  const ship = board.ships[cell];
-
-  const input = {
-    root: board.root,
-    cell: String(cell),
-    turn: String(turn),
-    gameId: BigInt('0x' + gameId).toString(),
-    answer: String(ship),
-    ship: String(ship),
-    salt: board.salts[cell],
-    siblings: getSiblings(board.levels, cell)
-  };
-
-  // Generate Groth16 shot proof
-  const { proof } = await groth16.fullProve(
-    input,
-    SHOT_WASM,
-    SHOT_ZKEY
-  );
-
-  return {
-    proof,
-    answer: String(ship)
-  };
-}
-
-async function playOneTurn(
-  attacker,
-  defender,
-  defenderBoard,
-  targetCell,
-  gameId
-) {
-  const sentPromise = waitFor(
-    attacker,
-    'shot_sent',
-    m => m.cell === targetCell
-  );
-
-  const incomingPromise = waitFor(
-    defender,
-    'incoming_shot',
-    m => m.cell === targetCell
-  );
-
-  attacker.send(JSON.stringify({
-    type: 'shoot',
-    cell: targetCell
-  }));
-
-  const [sent, incoming] = await Promise.all([
-    sentPromise,
-    incomingPromise
-  ]);
-
-  assert.equal(sent.turn, incoming.turn);
-
-  // Defender generates proof for the shot
-  const { proof, answer } = await createShotProof(
-    defenderBoard,
-    targetCell,
-    incoming.turn,
-    gameId
-  );
-
-  const resultPromise = waitFor(
-    attacker,
-    'shot_result',
-    m => m.cell === targetCell
-  );
-
-  const acceptedPromise = waitFor(
-    defender,
-    'answer_accepted',
-    m => m.ok === true && m.turn === incoming.turn
-  );
-
-  defender.send(JSON.stringify({
-    type: 'answer',
-    answer,
-    proof
-  }));
-
-  const [result, accepted] = await Promise.all([
-    resultPromise,
-    acceptedPromise
-  ]);
-
-  assert.equal(result.answer, Number(answer));
-  assert.equal(accepted.ok, true);
-
-  return Number(answer);
-}
-
-async function submitReveal(ws, board) {
-  const promise = waitFor(
-    ws,
-    'reveal_accepted'
-  );
-
-  ws.send(JSON.stringify({
-    type: 'reveal',
-    ships: board.ships.map(String),
-    salts: board.salts
-  }));
-
-  return promise;
-}
-
 async function main() {
   let playerA;
   let playerB;
 
   try {
-    console.log('CONNECTING PLAYERS');
+    console.log('Connecting players...');
 
     playerA = await connectPlayer();
     playerB = await connectPlayer();
@@ -284,42 +151,30 @@ async function main() {
     await loginPlayer(playerA, 'Player A');
     await loginPlayer(playerB, 'Player B');
 
-    const roomId = `reveal-test-${Date.now()}`;
+    const roomId = `answer-test-${Date.now()}`;
 
     const waiting = waitFor(playerA, 'room_waiting');
-
-    playerA.send(JSON.stringify({
-      type: 'join',
-      roomId
-    }));
-
+    playerA.send(JSON.stringify({ type: 'join', roomId }));
     await waiting;
 
     const readyA = waitFor(playerA, 'room_ready');
     const readyB = waitFor(playerB, 'room_ready');
 
-    playerB.send(JSON.stringify({
-      type: 'join',
-      roomId
-    }));
+    playerB.send(JSON.stringify({ type: 'join', roomId }));
 
-    const [roomA, roomB] = await Promise.all([
-      readyA,
-      readyB
-    ]);
+    const [roomA, roomB] = await Promise.all([readyA, readyB]);
 
     assert.equal(roomA.gameId, roomB.gameId);
 
     console.log('BOTH PLAYERS JOINED');
 
-    console.log('GENERATING BOARD COMMITMENTS');
+    console.log('Generating board commitments...');
 
     const boardA = await createBoard([0, 1, 2, 3, 4], 100);
     const boardB = await createBoard([5, 6, 7, 8, 9], 200);
 
     const ackA = waitFor(playerA, 'root_accepted', m => m.ok);
     const ackB = waitFor(playerB, 'root_accepted', m => m.ok);
-
     const startA = waitFor(playerA, 'game_start');
     const startB = waitFor(playerB, 'game_start');
 
@@ -335,163 +190,154 @@ async function main() {
       proof: boardB.proof
     }));
 
-    await Promise.all([
-      ackA,
-      ackB,
-      startA,
-      startB
-    ]);
+    await Promise.all([ackA, ackB, startA, startB]);
 
     console.log('BOTH BOARD ROOTS VERIFIED');
     console.log('GAME STARTED');
 
-    // TEST 1: Reveal before game over
-    console.log('\nTEST 1: Reveal before game over');
+    // Player A shoots cell 5 on Player B's board.
+    // Player B has a ship at cell 5.
+    console.log('\nTEST 1: Player A shoots cell 5');
 
-    const earlyReveal = waitFor(
+    const shotSent = waitFor(playerA, 'shot_sent');
+    const incomingShot = waitFor(playerB, 'incoming_shot');
+
+    playerA.send(JSON.stringify({
+      type: 'shoot',
+      cell: 5
+    }));
+
+    const [sent, incoming] = await Promise.all([
+      shotSent,
+      incomingShot
+    ]);
+
+    assert.equal(sent.cell, 5);
+    assert.equal(incoming.cell, 5);
+
+    console.log('PASS: Shot received by Player B');
+
+    // Generate the correct shot proof for Player B's board.
+    const cell = 5;
+    const ship = boardB.ships[cell];
+    const siblings = getSiblings(boardB.levels, cell);
+
+    const gameIdForCircuit =
+      BigInt('0x' + roomA.gameId).toString();
+
+    const shotInput = {
+      root: boardB.root,
+      cell: String(cell),
+      turn: String(incoming.turn),
+      gameId: gameIdForCircuit,
+      answer: String(ship),
+      ship: String(ship),
+      salt: boardB.salts[cell],
+      siblings
+    };
+
+    console.log('Generating Groth16 shot proof...');
+
+    const { proof } = await groth16.fullProve(
+      shotInput,
+      SHOT_WASM,
+      SHOT_ZKEY
+    );
+
+    console.log('SHOT PROOF GENERATED');
+
+    // TEST 2: Attacker must not be allowed to answer.
+    console.log('\nTEST 2: Wrong player attempts to answer');
+
+    const wrongPlayerError = waitFor(
       playerA,
       'error',
-      m => m.reason === 'reveal is only allowed after the game ends'
+      m => m.reason === 'you are not the defender'
     );
 
     playerA.send(JSON.stringify({
-      type: 'reveal',
-      ships: boardA.ships.map(String),
-      salts: boardA.salts
+      type: 'answer',
+      answer: '1',
+      proof
     }));
 
-    await earlyReveal;
+    await wrongPlayerError;
 
-    console.log('PASS: Early reveal rejected');
+    console.log('PASS: Attacker cannot submit the answer');
 
-    // TEST 2: Play until Player A sinks all five ships
-    console.log('\nTEST 2: Playing the game');
+    // TEST 3: Tampered answer must fail verification.
+    console.log('\nTEST 3: Tampered answer proof');
 
-    const gameOverA = waitFor(playerA, 'game_over');
-    const gameOverB = waitFor(playerB, 'game_over');
-
-    for (let i = 0; i < 5; i++) {
-      // Player A shoots B's ship cells 5, 6, 7, 8, 9
-      const hit = await playOneTurn(
-        playerA,
-        playerB,
-        boardB,
-        5 + i,
-        roomA.gameId
-      );
-
-      assert.equal(hit, 1);
-
-      console.log(`PASS: Player A hit ship cell ${5 + i}`);
-
-      if (i < 4) {
-        // Player B shoots A's empty cells 10, 11, 12, 13
-        const miss = await playOneTurn(
-          playerB,
-          playerA,
-          boardA,
-          10 + i,
-          roomA.gameId
-        );
-
-        assert.equal(miss, 0);
-
-        console.log(`PASS: Player B missed cell ${10 + i}`);
-      }
-    }
-
-    const [overA, overB] = await Promise.all([
-      gameOverA,
-      gameOverB
-    ]);
-
-    assert.equal(overA.winner, 0);
-    assert.equal(overB.winner, 0);
-
-    console.log('PASS: Player A won after five verified hits');
-
-    // TEST 3: Tampered board
-    console.log('\nTEST 3: Tampered board');
-
-    const badBoard = {
-      ships: [...boardA.ships],
-      salts: [...boardA.salts]
-    };
-
-    // Move one ship from cell 0 to cell 10.
-    // The total ship count remains five, but the root changes.
-    badBoard.ships[0] = 0;
-    badBoard.ships[10] = 1;
-
-    const badBoardResult = await submitReveal(
-      playerA,
-      badBoard
+    const rejected = waitFor(
+      playerB,
+      'answer_accepted',
+      m => m.ok === false
     );
 
-    assert.equal(badBoardResult.ok, false);
+    playerB.send(JSON.stringify({
+      type: 'answer',
+      answer: '0',
+      proof
+    }));
 
-    console.log('PASS: Tampered board rejected');
+    await rejected;
 
-    // TEST 4: Tampered salt
-    console.log('\nTEST 4: Tampered salt');
+    console.log('PASS: Tampered answer was rejected');
 
-    const badSaltBoard = {
-      ships: [...boardA.ships],
-      salts: [...boardA.salts]
-    };
+    // TEST 4: Correct answer and proof must succeed.
+    console.log('\nTEST 4: Valid answer proof');
 
-    badSaltBoard.salts[0] = '999999';
-
-    const badSaltResult = await submitReveal(
+    const resultA = waitFor(
       playerA,
-      badSaltBoard
+      'shot_result',
+      m => m.cell === 5
     );
 
-    assert.equal(badSaltResult.ok, false);
+    const acceptedB = waitFor(
+      playerB,
+      'answer_accepted',
+      m => m.ok === true
+    );
 
-    console.log('PASS: Tampered salt rejected');
+    const updateA = waitFor(
+      playerA,
+      'turn_update',
+      m => m.currentPlayer === 1
+    );
 
-    // TEST 5: Correct Player A reveal
-    console.log('\nTEST 5: Correct Player A reveal');
+    const updateB = waitFor(
+      playerB,
+      'turn_update',
+      m => m.currentPlayer === 1
+    );
 
-    const revealA = await submitReveal(playerA, boardA);
+    playerB.send(JSON.stringify({
+      type: 'answer',
+      answer: '1',
+      proof
+    }));
 
-    assert.equal(revealA.ok, true);
-    assert.equal(revealA.root, boardA.root);
-
-    console.log('PASS: Player A reveal accepted');
-
-    // TEST 6: Correct Player B reveal
-    console.log('\nTEST 6: Correct Player B reveal');
-
-    const completeA = waitFor(playerA, 'game_complete');
-    const completeB = waitFor(playerB, 'game_complete');
-
-    const revealB = await submitReveal(playerB, boardB);
-
-    assert.equal(revealB.ok, true);
-    assert.equal(revealB.root, boardB.root);
-
-    const [finalA, finalB] = await Promise.all([
-      completeA,
-      completeB
+    const [result, accepted, turnA, turnB] = await Promise.all([
+      resultA,
+      acceptedB,
+      updateA,
+      updateB
     ]);
 
-    assert.equal(finalA.winner, 0);
-    assert.equal(finalB.winner, 0);
+    assert.equal(result.answer, 1);
+    assert.equal(accepted.ok, true);
+    assert.equal(turnA.turn, turnB.turn);
+    assert.equal(turnA.currentPlayer, 1);
 
-    assert.equal(finalA.boards.length, 2);
-    assert.equal(finalB.boards.length, 2);
+    console.log('PASS: Valid proof accepted');
+    console.log('PASS: Player A received HIT result');
+    console.log('PASS: Turn changed to Player B');
 
-    console.log('PASS: Player B reveal accepted');
-    console.log('PASS: Both boards published');
-
-    console.log('\nALL REVEAL TESTS PASSED!');
+    console.log('\nALL ANSWER TESTS PASSED!');
 
   } catch (error) {
     console.error('\nTEST FAILED:', error);
     process.exitCode = 1;
-
   } finally {
     playerA?.close();
     playerB?.close();
