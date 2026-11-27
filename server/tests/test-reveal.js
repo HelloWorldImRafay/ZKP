@@ -227,6 +227,7 @@ async function submitReveal(ws, board) {
 async function main() {
   let playerA;
   let playerB;
+  let playerC;
 
   try {
     console.log('CONNECTING PLAYERS');
@@ -358,6 +359,38 @@ async function main() {
 
     console.log('PASS: Player A won after five verified hits');
 
+    // ATTACK 9: Unauthorized player attempts to reveal a board.
+    console.log('\nATTACK 9: Unauthorized player reveal');
+
+    // Connect and authenticate Player C.
+    // Player C must not join Player A and Player B's room.
+    playerC = await connectPlayer();
+    await loginPlayer(playerC, 'Player C');
+
+    console.log('PASS: Third player authenticated');
+
+    const unauthorizedRevealError = waitFor(
+      playerC,
+      'error',
+      m => m.reason === 'not in a ready two-player game'
+    );
+
+    playerC.send(JSON.stringify({
+      type: 'reveal',
+      ships: boardA.ships.map(String),
+      salts: boardA.salts
+    }));
+
+    const unauthorizedResponse = await unauthorizedRevealError;
+
+    assert.equal(
+      unauthorizedResponse.reason,
+      'not in a ready two-player game'
+    );
+
+    console.log('PASS: Unauthorized reveal rejected');
+
+
     // TEST 3: Tampered board
     console.log('\nTEST 3: Tampered board');
 
@@ -438,9 +471,10 @@ async function main() {
   } catch (error) {
     console.error('\nTEST FAILED:', error);
     process.exitCode = 1;
-  } finally {
+    } finally {
     playerA?.close();
     playerB?.close();
+    playerC?.close();
   }
 }
 

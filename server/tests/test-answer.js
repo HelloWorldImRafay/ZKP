@@ -88,7 +88,6 @@ async function createBoard(shipPositions, saltOffset) {
   }
 
   const levels = [];
-
   let level = [];
 
   for (let i = 0; i < 16; i++) {
@@ -167,7 +166,6 @@ async function main() {
     assert.equal(roomA.gameId, roomB.gameId);
 
     console.log('BOTH PLAYERS JOINED');
-
     console.log('Generating board commitments...');
 
     const boardA = await createBoard([0, 1, 2, 3, 4], 100);
@@ -195,8 +193,34 @@ async function main() {
     console.log('BOTH BOARD ROOTS VERIFIED');
     console.log('GAME STARTED');
 
-    // Player A shoots cell 5 on Player B's board.
-    // Player B has a ship at cell 5.
+    // ATTACK 10A: Malformed shot messages.
+    console.log('\nATTACK 10A: Malformed shot messages');
+
+    const invalidCells = [
+      { label: 'missing cell', message: { type: 'shoot' } },
+      { label: 'negative cell', message: { type: 'shoot', cell: -1 } },
+      { label: 'cell outside board', message: { type: 'shoot', cell: 16 } },
+      { label: 'non-numeric cell', message: { type: 'shoot', cell: 'abc' } },
+      { label: 'null cell', message: { type: 'shoot', cell: null } }
+    ];
+
+    for (const test of invalidCells) {
+      const errorPromise = waitFor(
+        playerA,
+        'error',
+        m => m.reason === 'invalid cell'
+      );
+
+      playerA.send(JSON.stringify(test.message));
+
+      const response = await errorPromise;
+
+      assert.equal(response.reason, 'invalid cell');
+
+      console.log(`PASS: ${test.label} rejected`);
+    }
+
+    // TEST 1: Player A shoots cell 5.
     console.log('\nTEST 1: Player A shoots cell 5');
 
     const shotSent = waitFor(playerA, 'shot_sent');
@@ -216,6 +240,49 @@ async function main() {
     assert.equal(incoming.cell, 5);
 
     console.log('PASS: Shot received by Player B');
+
+    // ATTACK: Shoot twice while the previous shot is pending.
+    console.log('\nATTACK: Shoot twice before receiving an answer');
+
+    const duplicatePendingError = waitFor(
+      playerA,
+      'error',
+      m => m.reason === 'previous shot is still pending'
+    );
+
+    playerA.send(JSON.stringify({
+      type: 'shoot',
+      cell: 6
+    }));
+
+    const duplicatePendingResult = await duplicatePendingError;
+
+    assert.equal(
+      duplicatePendingResult.reason,
+      'previous shot is still pending'
+    );
+
+    console.log('PASS: Second shot rejected while previous shot is pending');
+
+    // ATTACK: Player B attempts to shoot out of turn.
+    console.log('\nATTACK: Opponent shoots out of turn');
+
+    const outOfTurnError = waitFor(
+      playerB,
+      'error',
+      m => m.reason === 'not your turn'
+    );
+
+    playerB.send(JSON.stringify({
+      type: 'shoot',
+      cell: 10
+    }));
+
+    const outOfTurnResult = await outOfTurnError;
+
+    assert.equal(outOfTurnResult.reason, 'not your turn');
+
+    console.log('PASS: Out-of-turn shot rejected');
 
     // Generate the correct shot proof for Player B's board.
     const cell = 5;
@@ -246,7 +313,82 @@ async function main() {
 
     console.log('SHOT PROOF GENERATED');
 
-    // TEST 2: Attacker must not be allowed to answer.
+    // ATTACK 1: Incorrect private salt.
+    console.log('\nATTACK 1: Wrong private salt');
+
+    const wrongSaltInput = {
+      ...shotInput,
+      salt: '999999'
+    };
+
+    let wrongSaltRejected = false;
+
+    try {
+      await groth16.fullProve(
+        wrongSaltInput,
+        SHOT_WASM,
+        SHOT_ZKEY
+      );
+    } catch (error) {
+      wrongSaltRejected = true;
+    }
+
+    assert.equal(wrongSaltRejected, true);
+
+    console.log('PASS: Wrong salt cannot generate a valid proof');
+
+    // ATTACK 2: Incorrect Merkle authentication path.
+    console.log('\nATTACK 2: Wrong Merkle authentication path');
+
+    const wrongPathInput = {
+      ...shotInput,
+      siblings: [...shotInput.siblings]
+    };
+
+    wrongPathInput.siblings[0] = '999999';
+
+    let wrongPathRejected = false;
+
+    try {
+      await groth16.fullProve(
+        wrongPathInput,
+        SHOT_WASM,
+        SHOT_ZKEY
+      );
+    } catch (error) {
+      wrongPathRejected = true;
+    }
+
+    assert.equal(wrongPathRejected, true);
+
+    console.log('PASS: Incorrect Merkle path cannot generate a valid proof');
+
+    // ATTACK 3: Incorrect private ship value.
+    console.log('\nATTACK 3: Wrong private ship value');
+
+    const wrongShipInput = {
+      ...shotInput,
+      ship: '0',
+      answer: '0'
+    };
+
+    let wrongShipRejected = false;
+
+    try {
+      await groth16.fullProve(
+        wrongShipInput,
+        SHOT_WASM,
+        SHOT_ZKEY
+      );
+    } catch (error) {
+      wrongShipRejected = true;
+    }
+
+    assert.equal(wrongShipRejected, true);
+
+    console.log('PASS: Incorrect ship value cannot generate a valid proof');
+
+    // TEST 2: Wrong player attempts to answer.
     console.log('\nTEST 2: Wrong player attempts to answer');
 
     const wrongPlayerError = waitFor(
@@ -265,7 +407,52 @@ async function main() {
 
     console.log('PASS: Attacker cannot submit the answer');
 
-    // TEST 3: Tampered answer must fail verification.
+    // ATTACK 10B: Malformed answer messages.
+    console.log('\nATTACK 10B: Malformed answer messages');
+
+    // Player B is the defender and the original shot is still pending.
+    // First test a missing answer value.
+    const missingAnswerError = waitFor(
+      playerB,
+      'error',
+      m => m.reason === 'answer must be 0 or 1'
+    );
+
+    playerB.send(JSON.stringify({
+      type: 'answer',
+      proof: {}
+    }));
+
+    await missingAnswerError;
+
+    console.log('PASS: Missing answer rejected');
+
+    // Now test malformed proof structures.
+    const malformedProofs = [
+      { label: 'missing proof', message: { type: 'answer', answer: '1' } },
+      { label: 'null proof', message: { type: 'answer', answer: '1', proof: null } },
+      { label: 'array proof', message: { type: 'answer', answer: '1', proof: [] } },
+      { label: 'string proof', message: { type: 'answer', answer: '1', proof: 'invalid' } }
+    ];
+
+    for (const test of malformedProofs) {
+      const errorPromise = waitFor(
+        playerB,
+        'error',
+        m => m.reason === 'invalid proof structure'
+      );
+
+      playerB.send(JSON.stringify(test.message));
+
+      const response = await errorPromise;
+
+      assert.equal(response.reason, 'invalid proof structure');
+
+      console.log(`PASS: ${test.label} rejected`);
+    }
+
+
+    // TEST 3: Tampered public answer with original proof.
     console.log('\nTEST 3: Tampered answer proof');
 
     const rejected = waitFor(
@@ -284,7 +471,7 @@ async function main() {
 
     console.log('PASS: Tampered answer was rejected');
 
-    // TEST 4: Correct answer and proof must succeed.
+    // TEST 4: Correct answer and proof.
     console.log('\nTEST 4: Valid answer proof');
 
     const resultA = waitFor(
@@ -332,6 +519,284 @@ async function main() {
     console.log('PASS: Valid proof accepted');
     console.log('PASS: Player A received HIT result');
     console.log('PASS: Turn changed to Player B');
+
+    // ATTACK 4: Replay an already accepted proof.
+    console.log('\nATTACK 4: Replay previously accepted proof');
+
+    const replayRejected = waitFor(
+      playerB,
+      'error',
+      m => m.reason === 'no pending shot'
+    );
+
+    playerB.send(JSON.stringify({
+      type: 'answer',
+      answer: '1',
+      proof
+    }));
+
+    const replayResult = await replayRejected;
+
+    assert.equal(
+      replayResult.reason,
+      'no pending shot'
+    );
+
+    console.log('PASS: Previously accepted proof cannot be replayed');
+
+    // ATTACK 5: Replay an old proof during a new turn.
+    console.log('\nATTACK 5: Replay old proof during a new turn');
+
+    // Player B is now the attacker.
+    // Player A becomes the defender.
+    const nextShotSent = waitFor(playerB, 'shot_sent');
+    const nextIncoming = waitFor(playerA, 'incoming_shot');
+
+    playerB.send(JSON.stringify({
+      type: 'shoot',
+      cell: 10
+    }));
+
+    const [nextSent, nextShot] = await Promise.all([
+      nextShotSent,
+      nextIncoming
+    ]);
+
+    assert.equal(nextSent.cell, 10);
+    assert.equal(nextShot.cell, 10);
+
+    console.log('PASS: New shot received on next turn');
+
+    // Player A attempts to reuse Player B's old proof.
+    const oldProofRejected = waitFor(
+      playerA,
+      'answer_accepted',
+      m => m.ok === false
+    );
+
+    playerA.send(JSON.stringify({
+      type: 'answer',
+      answer: '1',
+      proof
+    }));
+
+    const oldProofResult = await oldProofRejected;
+
+    assert.equal(oldProofResult.ok, false);
+    assert.equal(oldProofResult.reason, 'invalid shot proof');
+
+    console.log('PASS: Old proof rejected on a different turn');
+
+    // Generate the genuine proof for Player A's board, cell 10.
+    const nextCell = 10;
+    const nextShip = boardA.ships[nextCell];
+    const nextSiblings = getSiblings(boardA.levels, nextCell);
+
+    const nextShotInput = {
+      root: boardA.root,
+      cell: String(nextCell),
+      turn: String(nextShot.turn),
+      gameId: gameIdForCircuit,
+      answer: String(nextShip),
+      ship: String(nextShip),
+      salt: boardA.salts[nextCell],
+      siblings: nextSiblings
+    };
+
+    const { proof: nextProof } = await groth16.fullProve(
+      nextShotInput,
+      SHOT_WASM,
+      SHOT_ZKEY
+    );
+
+    const nextResult = waitFor(
+      playerB,
+      'shot_result',
+      m => m.cell === nextCell
+    );
+
+    const nextAccepted = waitFor(
+      playerA,
+      'answer_accepted',
+      m => m.ok === true
+    );
+
+    playerA.send(JSON.stringify({
+      type: 'answer',
+      answer: String(nextShip),
+      proof: nextProof
+    }));
+
+    const [nextResultMessage, nextAcceptedMessage] = await Promise.all([
+      nextResult,
+      nextAccepted
+    ]);
+
+    assert.equal(nextResultMessage.answer, nextShip);
+    assert.equal(nextAcceptedMessage.ok, true);
+
+    console.log('PASS: Genuine proof for the new turn accepted');
+
+    // ATTACK 6: Player A tries to target cell 5 again.
+    // Player A already targeted cell 5 earlier in this game.
+    console.log('\nATTACK 6: Shoot an already-targeted cell');
+
+    const duplicateCellError = waitFor(
+      playerA,
+      'error',
+      m => m.reason === 'cell already targeted'
+    );
+
+    playerA.send(JSON.stringify({
+      type: 'shoot',
+      cell: 5
+    }));
+
+    const duplicateCellResponse = await duplicateCellError;
+
+    assert.equal(
+      duplicateCellResponse.reason,
+      'cell already targeted'
+    );
+
+    console.log('PASS: Previously targeted cell rejected');
+
+    // ATTACK 7: Submit two answers simultaneously.
+    console.log('\nATTACK 7: Concurrent answer submissions');
+
+    // Player A is the attacker; Player B is the defender.
+    const concurrentCell = 11;
+
+    const concurrentShotSent = waitFor(playerA, 'shot_sent');
+    const concurrentIncoming = waitFor(playerB, 'incoming_shot');
+
+    playerA.send(JSON.stringify({
+      type: 'shoot',
+      cell: concurrentCell
+    }));
+
+    const [concurrentSent, concurrentShot] = await Promise.all([
+      concurrentShotSent,
+      concurrentIncoming
+    ]);
+
+    assert.equal(concurrentSent.cell, concurrentCell);
+    assert.equal(concurrentShot.cell, concurrentCell);
+
+    console.log('PASS: New shot received for concurrent test');
+
+    // Generate a genuine proof for this shot.
+    const concurrentShip = boardB.ships[concurrentCell];
+    const concurrentSiblings = getSiblings(
+      boardB.levels,
+      concurrentCell
+    );
+
+    const concurrentInput = {
+      root: boardB.root,
+      cell: String(concurrentCell),
+      turn: String(concurrentShot.turn),
+      gameId: gameIdForCircuit,
+      answer: String(concurrentShip),
+      ship: String(concurrentShip),
+      salt: boardB.salts[concurrentCell],
+      siblings: concurrentSiblings
+    };
+
+    const { proof: concurrentProof } = await groth16.fullProve(
+      concurrentInput,
+      SHOT_WASM,
+      SHOT_ZKEY
+    );
+
+    // Register both response listeners before sending.
+    const firstAnswerAccepted = waitFor(
+      playerB,
+      'answer_accepted',
+      m => m.ok === true
+    );
+
+    const secondAnswerRejected = waitFor(
+      playerB,
+      'error',
+      m => m.reason === 'answer verification already in progress'
+    );
+
+    const concurrentAnswer = JSON.stringify({
+      type: 'answer',
+      answer: String(concurrentShip),
+      proof: concurrentProof
+    });
+
+    // Send both messages immediately.
+    playerB.send(concurrentAnswer);
+    playerB.send(concurrentAnswer);
+
+    const [firstResponse, secondResponse] = await Promise.all([
+      firstAnswerAccepted,
+      secondAnswerRejected
+    ]);
+
+    assert.equal(firstResponse.ok, true);
+    assert.equal(
+      secondResponse.reason,
+      'answer verification already in progress'
+    );
+
+    console.log('PASS: First answer was accepted');
+    console.log('PASS: Concurrent second answer was rejected');
+
+
+    // ATTACK 8: Submit invalid answer values.
+    console.log('\nATTACK 8: Invalid answer values');
+
+    // Player B shoots; Player A becomes the defender.
+    const invalidTestCell = 12;
+
+    const invalidShotSent = waitFor(playerB, 'shot_sent');
+    const invalidIncomingShot = waitFor(playerA, 'incoming_shot');
+
+    playerB.send(JSON.stringify({
+      type: 'shoot',
+      cell: invalidTestCell
+    }));
+
+    const [invalidSent, invalidIncoming] = await Promise.all([
+      invalidShotSent,
+      invalidIncomingShot
+    ]);
+
+    assert.equal(invalidSent.cell, invalidTestCell);
+    assert.equal(invalidIncoming.cell, invalidTestCell);
+
+    console.log('PASS: New shot received for invalid-answer test');
+
+    const invalidAnswers = ['2', '-1', 'hello', '', '01'];
+
+    for (const invalidAnswer of invalidAnswers) {
+      const invalidAnswerError = waitFor(
+        playerA,
+        'error',
+        m => m.reason === 'answer must be 0 or 1'
+      );
+
+      playerA.send(JSON.stringify({
+        type: 'answer',
+        answer: invalidAnswer,
+        proof: {}
+      }));
+
+      const response = await invalidAnswerError;
+
+      assert.equal(
+        response.reason,
+        'answer must be 0 or 1'
+      );
+
+      console.log(`PASS: Invalid answer "${invalidAnswer}" rejected`);
+    }
+
+
 
     console.log('\nALL ANSWER TESTS PASSED!');
 
