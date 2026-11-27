@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import WebSocket from 'ws';
 import { keygen, prove } from '../../shared/schnorr.js';
-import db from '../src/database/db.js';
+import db from '../src/database/adapter.js';
 
 const SERVER_URL = 'http://localhost:8080';
 const WS_URL = 'ws://localhost:8080';
@@ -35,9 +35,10 @@ async function prepare() {
 
   const { sk, pk } = keygen();
 
-  db.prepare(`
-    INSERT OR IGNORE INTO banlist (publicKey, reason)
+  await db.prepare(`
+    INSERT INTO banlist ("publicKey", reason)
     VALUES (?, ?)
+    ON CONFLICT ("publicKey") DO NOTHING
   `).run(pk, 'Restart persistence test');
 
   fs.writeFileSync(FIXTURE, JSON.stringify({
@@ -45,7 +46,7 @@ async function prepare() {
     sk: Buffer.from(sk).toString('hex')
   }));
 
-  console.log('PASS: Public key stored in SQLite');
+  console.log('PASS: Public key stored in database');
   console.log('PASS: Test key pair saved temporarily');
   console.log('\nRestart your server before running the verify phase.');
 }
@@ -97,7 +98,7 @@ async function verify() {
 
   } finally {
     ws.close();
-    db.close();
+    await db.close();
   }
 }
 
@@ -108,14 +109,16 @@ async function main() {
     } else if (process.argv[2] === 'verify') {
       await verify();
     } else {
-      throw new Error('Use: node test-banlist-persistence.js prepare|verify');
+      throw new Error(
+        'Use: node test-banlist-persistence.js prepare|verify'
+      );
     }
   } catch (error) {
     console.error('\nTEST FAILED:', error);
     process.exitCode = 1;
   } finally {
     if (process.argv[2] === 'prepare') {
-      db.close();
+      await db.close();
     }
   }
 }

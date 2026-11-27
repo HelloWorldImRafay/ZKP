@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import WebSocket from 'ws';
 import { keygen, prove } from '../../shared/schnorr.js';
 import { revokePublicKey } from '../src/index.js';
-import db from '../src/database/db.js';
+import db from '../src/database/adapter.js';
 
 const SERVER_URL = 'http://localhost:8080';
 const WS_URL = 'ws://localhost:8080';
@@ -79,18 +79,18 @@ async function main() {
     // TEST 2: Revoke the public key.
     console.log('\nTEST 2: Revoke public key');
 
-    revokePublicKey(pk, 'Banlist persistence test');
+    await revokePublicKey(pk, 'Banlist persistence test');
 
-    const storedKey = db.prepare(`
-      SELECT publicKey, reason
+    const storedKey = await db.prepare(`
+      SELECT "publicKey", reason
       FROM banlist
-      WHERE publicKey = ?
+      WHERE "publicKey" = ?
     `).get(pk);
 
     assert.ok(storedKey);
     assert.equal(storedKey.reason, 'Banlist persistence test');
 
-    console.log('PASS: Public key stored in SQLite banlist');
+    console.log('PASS: Public key stored in database banlist');
 
     // TEST 3: The revoked key must not authenticate again.
     console.log('\nTEST 3: Revoked key login');
@@ -109,7 +109,7 @@ async function main() {
     process.exitCode = 1;
   } finally {
     playerA?.close();
-    db.close();
+    await db.close();
   }
 }
 

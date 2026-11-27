@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { verify as verifySchnorr } from '../../shared/schnorr.js';
 import { verifyShot, verifySetup } from './verify.js';
-import db from './database/db.js';
+import db from './database/adapter.js';
 
 const PORT = process.env.PORT || 8080;
 const NONCE_TTL_MS = 60_000;
@@ -19,36 +19,36 @@ const F = poseidon.F;
 const nonces = new Map();
 const rooms = new Map();
 
-
 // DATABASE HELPER FUNCTIONS
 
-export function revokePublicKey(publicKey, reason = 'Key revoked') {
-  db.prepare(`
-    INSERT OR IGNORE INTO banlist (publicKey, reason)
+export async function revokePublicKey(publicKey, reason = 'Key revoked') {
+  await db.prepare(`
+    INSERT INTO banlist ("publicKey", reason)
     VALUES (?, ?)
+    ON CONFLICT ("publicKey") DO NOTHING
   `).run(publicKey, reason);
 }
 
-function createRoomRecord(roomId, gameId) {
-  const result = db.prepare(`
-    INSERT INTO rooms (roomId, gameId, status)
+async function createRoomRecord(roomId, gameId) {
+  const result = await db.prepare(`
+    INSERT INTO rooms ("roomId", "gameId", status)
     VALUES (?, ?, 'waiting')
 
-    ON CONFLICT(roomId) DO UPDATE SET
-      gameId = excluded.gameId,
+    ON CONFLICT ("roomId") DO UPDATE SET
+      "gameId" = excluded."gameId",
       status = 'waiting',
       winner = NULL,
-      createdAt = CURRENT_TIMESTAMP,
-      endedAt = NULL
+      "createdAt" = CURRENT_TIMESTAMP,
+      "endedAt" = NULL
 
     WHERE rooms.status = 'abandoned'
       AND NOT EXISTS (
         SELECT 1 FROM player_roots
-        WHERE player_roots.roomId = rooms.roomId
+        WHERE player_roots."roomId" = rooms."roomId"
       )
       AND NOT EXISTS (
         SELECT 1 FROM turns
-        WHERE turns.roomId = rooms.roomId
+        WHERE turns."roomId" = rooms."roomId"
       )
   `).run(roomId, gameId);
 
@@ -57,26 +57,26 @@ function createRoomRecord(roomId, gameId) {
   }
 }
 
-function updateRoomStatus(roomId, status) {
-  db.prepare(`
+async function updateRoomStatus(roomId, status) {
+  await db.prepare(`
     UPDATE rooms
     SET status = ?
-    WHERE roomId = ?
+    WHERE "roomId" = ?
   `).run(status, roomId);
 }
 
-function savePlayerRoot(roomId, playerIndex, merkleRoot) {
-  db.prepare(`
+async function savePlayerRoot(roomId, playerIndex, merkleRoot) {
+  await db.prepare(`
     INSERT INTO player_roots
-      (roomId, playerIndex, merkleRoot, verified)
+      ("roomId", "playerIndex", "merkleRoot", verified)
     VALUES (?, ?, ?, 1)
   `).run(roomId, playerIndex, merkleRoot);
 }
 
-function saveTurn(roomId, turn, attackerIndex, defenderIndex, cell, answer) {
-  db.prepare(`
+async function saveTurn(roomId, turn, attackerIndex, defenderIndex, cell, answer) {
+  await db.prepare(`
     INSERT INTO turns
-      (roomId, turnNumber, attackerIndex, defenderIndex, cell, answer, verified)
+      ("roomId", "turnNumber", "attackerIndex", "defenderIndex", cell, answer, verified)
     VALUES (?, ?, ?, ?, ?, ?, 1)
   `).run(
     roomId,
@@ -88,23 +88,23 @@ function saveTurn(roomId, turn, attackerIndex, defenderIndex, cell, answer) {
   );
 }
 
-function updateWinner(roomId, winner) {
-  db.prepare(`
+async function updateWinner(roomId, winner) {
+  await db.prepare(`
     UPDATE rooms
     SET status = 'completed',
         winner = ?,
-        endedAt = CURRENT_TIMESTAMP
-    WHERE roomId = ?
+        "endedAt" = CURRENT_TIMESTAMP
+    WHERE "roomId" = ?
   `).run(winner, roomId);
 }
 
-function logGameEvent(roomId, eventType, playerIndex = null, details = null) {
-  db.prepare(`
-    INSERT INTO game_logs (roomId, eventType, playerIndex, details)
+async function logGameEvent(roomId, eventType, playerIndex = null, details = null) {
+  await db.prepare(`
+    INSERT INTO game_logs
+      ("roomId", "eventType", "playerIndex", details)
     VALUES (?, ?, ?, ?)
   `).run(roomId, eventType, playerIndex, details);
 }
-
 
 const app = express();
 
@@ -187,10 +187,10 @@ wss.on('connection', (ws) => {
         });
       }
 
-      const revokedKey = db.prepare(`
-        SELECT publicKey
+      const revokedKey = await db.prepare(`
+        SELECT "publicKey"
         FROM banlist
-        WHERE publicKey = ?
+        WHERE "publicKey" = ?
       `).get(m.pk);
 
       if (revokedKey) {
@@ -271,8 +271,8 @@ wss.on('connection', (ws) => {
 
         rooms.set(roomId, room);
 
-        createRoomRecord(roomId, room.gameId);
-        logGameEvent(roomId, 'ROOM_CREATED');
+        await createRoomRecord(roomId, room.gameId);
+        await logGameEvent(roomId, 'ROOM_CREATED');
       }
 
       if (room.status !== 'waiting' || room.players.length >= 2) {
@@ -291,7 +291,7 @@ wss.on('connection', (ws) => {
 
       room.players.push(ws);
       const playerIndex = room.players.length - 1;
-      logGameEvent(roomId, 'PLAYER_JOINED', playerIndex);
+      await logGameEvent(roomId, 'PLAYER_JOINED', playerIndex);
       ws.roomId = roomId;
 
       if (room.players.length === 1) {
@@ -302,8 +302,8 @@ wss.on('connection', (ws) => {
       }
 
       room.status = 'active';
-      updateRoomStatus(roomId, 'active');
-      logGameEvent(roomId, 'ROOM_STARTED');
+      await updateRoomStatus(roomId, 'active');
+      await logGameEvent(roomId, 'ROOM_STARTED');
 
       const playerA = room.players[0];
       const playerB = room.players[1];
@@ -407,8 +407,8 @@ wss.on('connection', (ws) => {
       }
 
       room.roots[playerIndex] = m.root;
-      savePlayerRoot(ws.roomId, playerIndex, m.root);
-      logGameEvent(ws.roomId, 'ROOT_VERIFIED', playerIndex);
+      await savePlayerRoot(ws.roomId, playerIndex, m.root);
+      await logGameEvent(ws.roomId, 'ROOT_VERIFIED', playerIndex);
 
       send(ws, {
         type: 'root_accepted',
@@ -652,26 +652,25 @@ wss.on('connection', (ws) => {
       }
 
       // Record verified shot
-          saveTurn(
-      ws.roomId,
-      pending.turn,
-      pending.attackerIndex,
-      pending.defenderIndex,
-      pending.cell,
-      m.answer
-    );
+      await saveTurn(
+        ws.roomId,
+        pending.turn,
+        pending.attackerIndex,
+        pending.defenderIndex,
+        pending.cell,
+        m.answer
+      );
 
-    logGameEvent(
-      ws.roomId,
-      'SHOT_VERIFIED',
-      pending.attackerIndex,
-      JSON.stringify({
-        cell: pending.cell,
-        answer: Number(m.answer),
-        turn: pending.turn
-      })
-    );
-
+      await logGameEvent(
+        ws.roomId,
+        'SHOT_VERIFIED',
+        pending.attackerIndex,
+        JSON.stringify({
+          cell: pending.cell,
+          answer: Number(m.answer),
+          turn: pending.turn
+        })
+      );
 
       room.shots[pending.attackerIndex].add(pending.cell);
 
@@ -701,9 +700,10 @@ wss.on('connection', (ws) => {
       if (room.hits[pending.defenderIndex] >= 5) {
         room.gameOver = true;
         room.winner = pending.attackerIndex;
-        updateWinner(ws.roomId, room.winner);
 
-        logGameEvent(
+        await updateWinner(ws.roomId, room.winner);
+
+        await logGameEvent(
           ws.roomId,
           'GAME_WON',
           room.winner,
@@ -889,7 +889,7 @@ wss.on('connection', (ws) => {
   });
 
   // DISCONNECT CLEANUP
-  ws.on('close', () => {
+  ws.on('close', async () => {
     if (!ws.roomId) return;
 
     const roomId = ws.roomId;
@@ -901,24 +901,25 @@ wss.on('connection', (ws) => {
     ws.roomId = null;
 
     if (room.status === 'waiting') {
-  updateRoomStatus(roomId, 'abandoned');
+      await updateRoomStatus(roomId, 'abandoned');
 
-  logGameEvent(
-    roomId,
-    'ROOM_ABANDONED',
-    null,
-    'Player disconnected before the game started'
-  );
+      await logGameEvent(
+        roomId,
+        'ROOM_ABANDONED',
+        null,
+        'Player disconnected before the game started'
+      );
 
-  rooms.delete(roomId);
-  return;
-}
+      rooms.delete(roomId);
+      return;
+    }
 
     if (room.status === 'active' && !room.gameOver) {
       room.status = 'abandoned';
-      updateRoomStatus(roomId, 'abandoned');
 
-      logGameEvent(
+      await updateRoomStatus(roomId, 'abandoned');
+
+      await logGameEvent(
         roomId,
         'ROOM_ABANDONED',
         null,
