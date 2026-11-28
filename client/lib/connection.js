@@ -1,8 +1,11 @@
 
 import { prove } from "./schnorr.js";
 
-const SERVER_HTTP = "http://localhost:8080";
-const SERVER_WS = "ws://localhost:8080";
+const SERVER_HTTP =
+  process.env.NEXT_PUBLIC_SERVER_HTTP || "http://localhost:8080";
+
+const SERVER_WS =
+  process.env.NEXT_PUBLIC_SERVER_WS || "ws://localhost:8080";
 
 export async function connectAndLogin({ pk, sk }) {
   if (!pk || !sk) {
